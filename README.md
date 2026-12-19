@@ -5,8 +5,9 @@
 ## Features
 
 - **Instant word & phrase lookup**:
-  - Single words are fetched from the [Free Dictionary API](https://dictionaryapi.dev/) with IPA phonetics, audio pronunciation (when available), and all returned definitions.
-  - Multi-word phrases (up to 120 characters) can be explained via OpenAI.
+  - Single words—and expressions with leading articles/particles like `the Plague` or `a decree`—are checked against your saved words and the [Free Dictionary API](https://dictionaryapi.dev/) first (fetching IPA phonetics, audio pronunciation, and all definitions) before ever calling AI.
+  - Multi-word phrases (up to 120 characters) are explained via OpenAI.
+  - **Sentence context (`**word**`)**: Enter a full sentence with a word or phrase wrapped in `**...**` (e.g., `Doubts began to **plague** her mind.`) to have OpenAI explain what that word means and how it works in that sentence.
   - Duplicate lookups are matched case-insensitively and jump straight to the saved word's page.
 - **Tactile notebook UI**:
   - Opening cover animation, 3D page-turn flips, and 7 selectable color themes (`classic`, `kraft`, `chalkboard`, `midnight`, `wisteria`, `tide`, `sage`) saved in a cookie.

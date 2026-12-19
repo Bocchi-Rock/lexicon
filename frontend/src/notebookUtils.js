@@ -67,6 +67,47 @@ export function buildPageUrl(currentHref, pageIndex) {
 }
 
 /**
+ * Find an already-saved entry matching `rawInput` (exact, stripped of outer punctuation,
+ * or stripped of a leading article/particle like "the Plague" -> "plague"),
+ * unless the user highlighted a word inside a sentence with **...**.
+ */
+export function findSavedMatch(entries, rawInput) {
+  const cleaned = (rawInput || "").replace(/\s+/g, " ").trim();
+  if (!cleaned) return -1;
+
+  const highlights = [...cleaned.matchAll(/\*\*(.*?)\*\*/g)];
+  if (highlights.length > 0) {
+    const firstTarget = highlights[0][1].replace(/\s+/g, " ").trim();
+    const sentence = cleaned.replace(/\*\*(.*?)\*\*/g, "$1").replace(/\s+/g, " ").trim();
+    if (highlights.length > 1 || (firstTarget && sentence.toLowerCase() !== firstTarget.toLowerCase())) {
+      return -1; // Sentence-context lookups go to the backend AI check
+    }
+    if (firstTarget) {
+      return entries.findIndex((e) => e.word.toLowerCase() === firstTarget.toLowerCase());
+    }
+  }
+
+  const exact = entries.findIndex((e) => e.word.toLowerCase() === cleaned.toLowerCase());
+  if (exact >= 0) return exact;
+
+  const stripped = cleaned.replace(/^[\s"'.,!?;:()]+|[\s"'.,!?;:()]+$/g, "");
+  if (stripped) {
+    const strippedIdx = entries.findIndex((e) => e.word.toLowerCase() === stripped.toLowerCase());
+    if (strippedIdx >= 0) return strippedIdx;
+  }
+
+  const articleMatch = stripped.match(/^(?:the|a|an|to)\s+([^\s]+)$/i);
+  if (articleMatch) {
+    const base = articleMatch[1].replace(/^[\s"'.,!?;:()]+|[\s"'.,!?;:()]+$/g, "").toLowerCase();
+    if (base) {
+      return entries.findIndex((e) => e.word.toLowerCase() === base);
+    }
+  }
+
+  return -1;
+}
+
+/**
  * Filter saved entries by search query (word, meaning, note) and mastery status.
  */
 export function filterEntries(entries, search, statusFilter = "all") {

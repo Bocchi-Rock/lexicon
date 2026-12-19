@@ -7,6 +7,7 @@ import {
   parsePageParam,
   resolveInitialPage,
   buildPageUrl,
+  findSavedMatch,
   filterEntries,
   getDefinitionState,
   toCsv,
@@ -344,21 +345,33 @@ export default function App() {
     setUndoData(null);
     dismissToast();
 
-    // Already saved? Just turn to its page
-    let index = entries.findIndex((e) => e.word.toLowerCase() === word.toLowerCase());
+    // Already saved (including normalized matches like "the Plague" -> "plague")? Just turn to its page
+    let index = findSavedMatch(entries, word);
     if (index >= 0) {
       setInput("");
+      if (entries[index].word.toLowerCase() !== word.toLowerCase()) {
+        showToast(`Already saved as "${entries[index].word}".`);
+      }
       return turnTo(Math.floor(index / PER_PAGE));
     }
     setBusy(true);
     try {
-      const data = await api(`/api/define/${encodeURIComponent(word)}`);
+      const data = await api("/api/define", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: word }),
+      });
       const words = data.words;
       index = words.findIndex((e) => e.word.toLowerCase() === data.word.toLowerCase());
       const wordPage = Math.max(0, Math.floor(index / PER_PAGE));
       setEntries(words);
       setInput("");
       turnTo(wordPage);
+      if (Array.isArray(data.added_words) && data.added_words.length > 1) {
+        showToast(`Explained ${data.added_words.length} highlighted words in context.`);
+      } else if (words.length === entries.length && data.word.toLowerCase() !== word.toLowerCase()) {
+        showToast(`Found "${data.word}" in your notebook.`);
+      }
 
       // If that word filled the page, give time to read it, then turn
       if (words.length > entries.length && words.length % PER_PAGE === 0) {
@@ -938,10 +951,21 @@ export default function App() {
                     enterKeyHint="search"
                     readOnly={busy || erasing}
                     placeholder="Type here…"
-                    aria-label="English word, then press Enter"
+                    title="Type a word, a phrase, or a sentence with **word** highlighted"
+                    aria-label="English word, phrase, or sentence with **word** highlighted, then press Enter"
                   />
                 </td>
-                <td className="hint">{busy ? "Looking up…" : input && "Press Enter"}</td>
+                <td className="hint">
+                  {busy
+                    ? "Looking up…"
+                    : (() => {
+                        const hits = input.match(/\*\*.+?\*\*/g);
+                        if (!hits) return input && "Press Enter";
+                        return hits.length > 1
+                          ? `Press Enter · explain ${hits.length} highlighted words in sentence`
+                          : "Press Enter · explain highlighted word in sentence";
+                      })()}
+                </td>
               </tr>
             )}
             {Array.from({ length: blanks }, (_, i) => (

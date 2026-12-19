@@ -5,6 +5,7 @@ import {
   parsePageParam,
   resolveInitialPage,
   buildPageUrl,
+  findSavedMatch,
   filterEntries,
   getDefinitionState,
   toCsv,
@@ -129,4 +130,17 @@ test("toCsv and parseImportedJson round-trip safely", () => {
   assert.equal(imported.length, 1);
   assert.throws(() => parseImportedJson("{bad json"));
   assert.throws(() => parseImportedJson(JSON.stringify({ nope: true })));
+});
+
+test("findSavedMatch catches leading articles like 'the Plague' and defers **word** sentences", () => {
+  const entries = [
+    { word: "plague", meaning: "Pestilent disease" },
+    { word: "decree", meaning: "An edict or law" },
+  ];
+  assert.equal(findSavedMatch(entries, "Plague"), 0);
+  assert.equal(findSavedMatch(entries, "the Plague"), 0);
+  assert.equal(findSavedMatch(entries, "a decree."), 1);
+  assert.equal(findSavedMatch(entries, "**plague**"), 0);
+  assert.equal(findSavedMatch(entries, "The **plague** spread quickly."), -1);
+  assert.equal(findSavedMatch(entries, "The **decree** stopped the **plague**."), -1);
 });

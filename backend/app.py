@@ -1,6 +1,7 @@
 # A tiny web server that looks up English words.
 import json
 import os
+import re
 from pathlib import Path
 from urllib.parse import quote
 
@@ -20,6 +21,7 @@ DICTIONARY_URL = "https://api.dictionaryapi.dev/api/v2/entries/en/"
 OPENAI_URL = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1") + "/chat/completions"
 OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-6-luna")
 MAX_PHRASE_LENGTH = 120
+MAX_SENTENCE_LENGTH = 300
 
 
 class LookupProblem(Exception):
@@ -69,13 +71,13 @@ def look_up_word(word):
     return entry
 
 
-def explain_phrase(phrase):
-    """Several words: ask OpenAI to explain what the phrase means."""
+def ask_openai(system_prompt, user_content, max_length, too_long_message):
+    """Send a short prompt to OpenAI and return the trimmed text answer."""
     key = os.environ.get("OPENAI_API_KEY")
     if not key:
         raise LookupProblem("Explaining phrases needs an OpenAI API key. See the README.", 501)
-    if len(phrase) > MAX_PHRASE_LENGTH:
-        raise LookupProblem(f"Keep phrases under {MAX_PHRASE_LENGTH} characters.", 400)
+    if len(user_content) > max_length:
+        raise LookupProblem(too_long_message, 400)
 
     response = requests.post(
         OPENAI_URL,
@@ -84,13 +86,8 @@ def explain_phrase(phrase):
             "model": OPENAI_MODEL,
             "max_completion_tokens": 1500,  # these models "think" first, so leave room
             "messages": [
-                {
-                    "role": "system",
-                    "content": "You explain English phrases for a vocabulary notebook. Reply with "
-                               "only one or two plain sentences saying what the phrase means or "
-                               "describes. Do not repeat the phrase and do not add an introduction.",
-                },
-                {"role": "user", "content": phrase},
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_content},
             ],
         },
         timeout=60,
@@ -103,8 +100,121 @@ def explain_phrase(phrase):
             reason = f"status {response.status_code}"
         raise LookupProblem(f"OpenAI said: {reason}", 502)
 
-    text = response.json()["choices"][0]["message"]["content"].strip()
+    return response.json()["choices"][0]["message"]["content"].strip()
+
+
+def explain_phrase(phrase):
+    """Several words: ask OpenAI to explain what the phrase means."""
+    text = ask_openai(
+        "You explain English phrases for a vocabulary notebook. Reply with "
+        "only one or two plain sentences saying what the phrase means or "
+        "describes. Do not repeat the phrase and do not add an introduction.",
+        phrase,
+        MAX_PHRASE_LENGTH,
+        f"Keep phrases under {MAX_PHRASE_LENGTH} characters.",
+    )
     return {"word": phrase, "part_of_speech": "phrase", "meaning": text}
+
+
+def explain_word_in_sentence(target, sentence):
+    """Explain how a highlighted **word** is used and what it means in a sentence."""
+    text = ask_openai(
+        "You explain English words in context for a vocabulary notebook. "
+        "Given a sentence and a highlighted word or phrase, reply with only one or two "
+        "plain sentences explaining what the highlighted part means and how it works in that "
+        "specific sentence. Do not repeat the whole sentence and do not add an introduction.",
+        f'Highlighted: "{target}"\nSentence: {sentence}',
+        MAX_SENTENCE_LENGTH + 80,
+        f"Keep sentences under {MAX_SENTENCE_LENGTH} characters.",
+    )
+    return {
+        "word": target,
+        "part_of_speech": "in context",
+        "meaning": text,
+        "note": f'In: "{sentence}"',
+    }
+
+
+def explain_words_in_sentence(targets, sentence):
+    """Explain one or more highlighted **words** in the context of `sentence`."""
+    if len(targets) == 1:
+        return [explain_word_in_sentence(targets[0], sentence)]
+
+    numbered = "\n".join(f"{i + 1}. {t}" for i, t in enumerate(targets))
+    raw = ask_openai(
+        "You explain English words in context for a vocabulary notebook. "
+        "Given a sentence and a numbered list of highlighted words or phrases, "
+        "reply ONLY with a JSON array of objects, one per item in the same order: "
+        '[{"word": "...", "meaning": "..."}]. '
+        "Each meaning must be one or two plain sentences explaining what that highlighted "
+        "part means and how it works in that specific sentence.",
+        f"Sentence: {sentence}\nHighlighted:\n{numbered}",
+        MAX_SENTENCE_LENGTH + 200,
+        f"Keep sentences under {MAX_SENTENCE_LENGTH} characters.",
+    )
+
+    cleaned_json = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.IGNORECASE)
+    parsed = None
+    try:
+        data = json.loads(cleaned_json)
+        if isinstance(data, dict) and isinstance(data.get("items"), list):
+            data = data["items"]
+        if isinstance(data, list):
+            parsed = data
+    except ValueError:
+        parsed = None
+
+    if not parsed:
+        # Fallback if the model didn't return strict JSON: explain each individually
+        return [explain_word_in_sentence(t, sentence) for t in targets]
+
+    entries = []
+    for i, target in enumerate(targets):
+        item = parsed[i] if i < len(parsed) and isinstance(parsed[i], dict) else {}
+        meaning = str(item.get("meaning", "")).strip()
+        if not meaning:
+            entries.append(explain_word_in_sentence(target, sentence))
+        else:
+            entries.append({
+                "word": target,
+                "part_of_speech": "in context",
+                "meaning": meaning,
+                "note": f'In: "{sentence}"',
+            })
+    return entries
+
+
+def parse_highlighted_sentence(text):
+    """Extract (targets_list, clean_sentence) when words/phrases are wrapped in **...**."""
+    if "**" not in text:
+        return None, None
+    matches = re.findall(r"\*\*(.*?)\*\*", text)
+    if not matches:
+        return None, None
+
+    targets = []
+    seen = set()
+    for raw in matches:
+        item = re.sub(r"\s+", " ", raw).strip()
+        if not item:
+            raise LookupProblem("Put a word or phrase inside **...** to highlight it.", 400)
+        key = item.lower()
+        if key not in seen:
+            seen.add(key)
+            targets.append(item)
+
+    clean_sentence = re.sub(r"\*\*(.*?)\*\*", lambda m: m.group(1), text)
+    clean_sentence = re.sub(r"\s+", " ", clean_sentence).strip()
+    return targets, clean_sentence
+
+
+def strip_leading_article(text):
+    """Return the single word after a leading article/particle (the, a, an, to), or None."""
+    match = re.fullmatch(r"(?:the|a|an|to)\s+([^\s]+)", text, re.IGNORECASE)
+    if not match:
+        return None
+    base = match.group(1).strip("\"'.,!?;:()")
+    return base or None
 
 
 # Your words are saved in words.json, next to this file
@@ -283,36 +393,140 @@ def import_words():
     return jsonify(words=words, added=added)
 
 
+def unique_context_word(words, target):
+    """Avoid colliding with an existing standalone dictionary entry for `target`."""
+    if find_word_index(words, target) < 0:
+        return target
+    candidate = f"{target} (context)"
+    if find_word_index(words, candidate) < 0:
+        return candidate
+    suffix = 2
+    while find_word_index(words, f"{target} (context {suffix})") >= 0:
+        suffix += 1
+    return f"{target} (context {suffix})"
+
+
+def save_or_reuse(words, entry, source):
+    """Save `entry` unless an identical word already exists, then return the response payload."""
+    existing_index = find_word_index(words, entry["word"])
+    if existing_index < 0:
+        words.append(entry)
+        save_words(words)
+        return jsonify(words=words, word=entry["word"], source=source)
+    return jsonify(words=words, word=words[existing_index]["word"], source="saved")
+
+
+def resolve_define(raw_query):
+    """Check saved words and the free dictionary before falling back to AI."""
+    query = re.sub(r"\s+", " ", (raw_query or "")).strip()
+    if not query:
+        raise LookupProblem("Type a word or phrase to look up.", 400)
+
+    words = load_words()
+
+    # 1. Exact saved match
+    existing_index = find_word_index(words, query)
+    if existing_index >= 0:
+        return jsonify(words=words, word=words[existing_index]["word"], source="saved")
+
+    # 2. Sentence with **highlighted** word(s)/phrase(s) -> AI explains each in context
+    targets, sentence = parse_highlighted_sentence(query)
+    if targets is not None:
+        if len(targets) > 1 or sentence.lower() != targets[0].lower():
+            if len(sentence) > MAX_SENTENCE_LENGTH:
+                raise LookupProblem(f"Keep sentences under {MAX_SENTENCE_LENGTH} characters.", 400)
+            note_text = f'In: "{sentence}"'
+
+            missing = []
+            already_saved = []
+            for t in targets:
+                existing_ctx = next(
+                    (
+                        w
+                        for w in words
+                        if (w.get("note") or "").strip().lower() == note_text.lower()
+                        and w.get("word", "").lower().startswith(t.lower())
+                    ),
+                    None,
+                )
+                if existing_ctx:
+                    already_saved.append(existing_ctx["word"])
+                else:
+                    missing.append(t)
+
+            if not missing:
+                return jsonify(words=words, word=already_saved[0], source="saved")
+
+            print(f'[AI Context] {missing} in "{sentence}" -> asking OpenAI ({OPENAI_MODEL})', flush=True)
+            generated = explain_words_in_sentence(missing, sentence)
+            added_words = []
+            for entry in generated:
+                entry["word"] = unique_context_word(words, entry["word"])
+                words.append(entry)
+                added_words.append(entry["word"])
+            save_words(words)
+            return jsonify(words=words, word=added_words[0], added_words=added_words, source="ai")
+
+        # User only typed **word** with no surrounding sentence -> normalize and continue
+        query = targets[0]
+
+    # 3. Normalized saved & dictionary checks before calling AI
+    stripped = query.strip(" \t\n\r\"'.,!?;:()") or query
+    existing_index = find_word_index(words, stripped)
+    if existing_index >= 0:
+        return jsonify(words=words, word=words[existing_index]["word"], source="saved")
+
+    article_base = strip_leading_article(stripped)
+    if article_base:
+        base_index = find_word_index(words, article_base)
+        if base_index >= 0:
+            return jsonify(words=words, word=words[base_index]["word"], source="saved")
+        try:
+            print(f'[Dictionary] "{article_base}" (from "{query}") -> asking the free dictionary (no AI)', flush=True)
+            entry = look_up_word(article_base)
+            return save_or_reuse(words, entry, "dictionary")
+        except LookupProblem as problem:
+            if problem.status != 404:
+                raise
+            # Proper nouns or idioms like "the Bronx" / "a lot" fall back to AI
+            print(f'[AI] "{query}" -> asking OpenAI ({OPENAI_MODEL})', flush=True)
+            return save_or_reuse(words, explain_phrase(query), "ai")
+
+    parts = stripped.split()
+    if len(parts) == 1:
+        print(f'[Dictionary] "{stripped}" -> asking the free dictionary (no AI)', flush=True)
+        return save_or_reuse(words, look_up_word(stripped), "dictionary")
+
+    if len(parts) == 2:
+        try:
+            print(f'[Dictionary] "{stripped}" -> checking the free dictionary before AI', flush=True)
+            entry = look_up_word(stripped)
+            return save_or_reuse(words, entry, "dictionary")
+        except LookupProblem as problem:
+            if problem.status != 404:
+                raise
+
+    print(f'[AI] "{query}" -> asking OpenAI ({OPENAI_MODEL})', flush=True)
+    return save_or_reuse(words, explain_phrase(query), "ai")
+
+
+@app.route("/api/define", methods=["POST"])
+def define_post():
+    data = request.get_json(silent=True) or {}
+    try:
+        return resolve_define(data.get("query", ""))
+    except LookupProblem as problem:
+        return jsonify(error=problem.message), problem.status
+    except (requests.RequestException, ValueError, KeyError, IndexError, AttributeError):
+        return jsonify(error="The lookup service didn't answer properly. Try again."), 502
+
+
 # When React asks for /api/define/apple, Flask runs this function
 # and passes "apple" in as the variable `word`.
 @app.route("/api/define/<path:word>")
 def define(word):
-    word = word.strip()
     try:
-        # Check existing entries case-insensitively before making an external request
-        words = load_words()
-        existing_index = find_word_index(words, word)
-        if existing_index >= 0:
-            return jsonify(words=words, word=words[existing_index]["word"])
-
-        # more than one word means a phrase
-        if " " in word:
-            print(f'[AI] "{word}" -> asking OpenAI ({OPENAI_MODEL})', flush=True)
-            entry = explain_phrase(word)
-        else:
-            print(f'[Dictionary] "{word}" -> asking the free dictionary (no AI)', flush=True)
-            entry = look_up_word(word)
-
-        # Add it to the file, unless it is already there (case-insensitive)
-        existing_index = find_word_index(words, entry["word"])
-        if existing_index < 0:
-            words.append(entry)
-            save_words(words)
-            saved_word = entry["word"]
-        else:
-            saved_word = words[existing_index]["word"]
-        return jsonify(words=words, word=saved_word)
-
+        return resolve_define(word)
     except LookupProblem as problem:
         return jsonify(error=problem.message), problem.status
     except (requests.RequestException, ValueError, KeyError, IndexError, AttributeError):

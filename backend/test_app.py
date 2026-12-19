@@ -123,6 +123,106 @@ class WordNotebookApiTests(unittest.TestCase):
         self.assertEqual(data["added"], 1)
         self.assertEqual([w["word"] for w in data["words"]], ["awe", "plague"])
 
+    def test_pre_ai_checks_for_leading_articles_and_dictionary_compounds(self):
+        self.words_path.write_text(
+            json.dumps([{"word": "plague", "part_of_speech": "noun", "meaning": "A pestilent disease."}]),
+            encoding="utf-8",
+        )
+
+        # "the Plague" matches saved "plague" without calling dictionary or AI
+        with patch("app.requests.get") as mock_get, patch("app.requests.post") as mock_post:
+            res = self.client.post("/api/define", json={"query": "the Plague"})
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.get_json()["word"], "plague")
+            self.assertEqual(res.get_json()["source"], "saved")
+            mock_get.assert_not_called()
+            mock_post.assert_not_called()
+
+        # "the abyss" strips "the " and uses free dictionary (no AI)
+        dict_resp = MagicMock()
+        dict_resp.status_code = 200
+        dict_resp.json.return_value = [
+            {
+                "word": "abyss",
+                "meanings": [{"partOfSpeech": "noun", "definitions": [{"definition": "A deep chasm."}]}],
+            }
+        ]
+        with patch("app.requests.get", return_value=dict_resp) as mock_get, patch("app.requests.post") as mock_post:
+            res = self.client.post("/api/define", json={"query": "the abyss"})
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.get_json()["word"], "abyss")
+            self.assertEqual(res.get_json()["source"], "dictionary")
+            mock_get.assert_called_once()
+            mock_post.assert_not_called()
+
+    def test_highlighted_word_in_sentence_uses_ai_in_context(self):
+        self.words_path.write_text(
+            json.dumps([{"word": "plague", "part_of_speech": "noun", "meaning": "A pestilent disease."}]),
+            encoding="utf-8",
+        )
+        ai_resp = MagicMock()
+        ai_resp.status_code = 200
+        ai_resp.json.return_value = {
+            "choices": [{"message": {"content": "Here it means to continually trouble or torment someone."}}]
+        }
+
+        with patch.dict("os.environ", {"OPENAI_API_KEY": "test-key"}), patch(
+            "app.requests.post", return_value=ai_resp
+        ) as mock_post:
+            res = self.client.post(
+                "/api/define",
+                json={"query": "Doubts began to **plague** her mind."},
+            )
+            self.assertEqual(res.status_code, 200)
+            data = res.get_json()
+            self.assertEqual(data["source"], "ai")
+            self.assertEqual(data["word"], "plague (context)")
+            saved_ctx = data["words"][-1]
+            self.assertEqual(saved_ctx["part_of_speech"], "in context")
+            self.assertEqual(saved_ctx["note"], 'In: "Doubts began to plague her mind."')
+            mock_post.assert_called_once()
+
+            # Re-submitting the same sentence reuses the saved contextual entry without calling AI again
+            res2 = self.client.post(
+                "/api/define",
+                json={"query": "Doubts began to **plague** her mind."},
+            )
+            self.assertEqual(res2.status_code, 200)
+            self.assertEqual(res2.get_json()["source"], "saved")
+            self.assertEqual(mock_post.call_count, 1)
+
+    def test_multiple_highlighted_words_in_sentence_batch_explained(self):
+        self.words_path.write_text("[]", encoding="utf-8")
+        ai_resp = MagicMock()
+        ai_resp.status_code = 200
+        ai_resp.json.return_value = {
+            "choices": [
+                {
+                    "message": {
+                        "content": json.dumps([
+                            {"word": "decree", "meaning": "An official order issued by a ruler."},
+                            {"word": "awe", "meaning": "A feeling of reverential respect mixed with fear."},
+                        ])
+                    }
+                }
+            ]
+        }
+
+        with patch.dict("os.environ", {"OPENAI_API_KEY": "test-key"}), patch(
+            "app.requests.post", return_value=ai_resp
+        ) as mock_post:
+            res = self.client.post(
+                "/api/define",
+                json={"query": "The royal **decree** inspired **awe** across the city."},
+            )
+            self.assertEqual(res.status_code, 200)
+            data = res.get_json()
+            self.assertEqual(data["added_words"], ["decree", "awe"])
+            self.assertEqual(len(data["words"]), 2)
+            self.assertEqual(data["words"][0]["note"], 'In: "The royal decree inspired awe across the city."')
+            self.assertEqual(data["words"][1]["note"], 'In: "The royal decree inspired awe across the city."')
+            mock_post.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

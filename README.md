@@ -27,6 +27,76 @@
 
 ---
 
+## Architecture
+
+Lexicon pairs a lightweight **React + Vite** notebook interface with a **Flask** backend that orchestrates dictionary lookups, optional AI phrase explanations, and local JSON persistence.
+
+```mermaid
+flowchart LR
+  User["Browser (React + Vite :5173)"] -->|"/api/* (Vite proxy)"| API["Flask Server (app.py :5000)"]
+  API -->|"Single word"| Dict["Free Dictionary API (dictionaryapi.dev)"]
+  API -->|"Multi-word phrase"| AI["OpenAI Chat Completions"]
+  API <-->|"Read / Write"| Store[("backend/words.json")]
+  User <-->|"Theme cookie"| Browser["Browser Cookies & Web Speech / Audio"]
+```
+
+### Lookup & Pagination Flow
+
+```mermaid
+sequenceDiagram
+  participant U as User / Browser
+  participant R as React App
+  participant F as Flask Backend
+  participant E as Dictionary / OpenAI
+  participant J as words.json
+
+  U->>R: Open Lexicon (or ?page=n)
+  R->>F: GET /api/words
+  F->>J: load_words()
+  F-->>R: Saved entries
+  Note over R: Opens ?page=n (or last written page)
+
+  U->>R: Type word or phrase + Enter
+  R->>F: GET /api/define/<word>
+  F->>J: Check case-insensitive duplicates
+  alt Not saved yet
+    F->>E: look_up_word() or explain_phrase()
+    E-->>F: Meaning, POS, IPA, audio, definitions
+    F->>J: save_words()
+  end
+  F-->>R: Updated words + target word
+  R-->>U: Flip to word's page (auto-turns if page full)
+```
+
+### Notebook Features & Study Loop
+
+```mermaid
+flowchart TD
+  Cover["Book Cover (skipped with ?page=n)"] --> Page["Ruled Notebook Page (6 rows/page)"]
+  Page --> Search["Search & Filter (All / Learning / Mastered)"]
+  Page --> Study["Row Actions"]
+  Study --> Audio["Pronounce (Dictionary Audio / TTS)"]
+  Study --> Cycle["Cycle Meanings (1/N Erase & Rewrite)"]
+  Study --> Edit["Inline Edit (Meaning & Personal Note)"]
+  Study --> Star["Toggle Mastered (☆ / ★)"]
+  Page --> Quiz["Quiz Mode (Tap-to-Reveal Cards)"]
+  Page --> Erase["Eraser + Scroll Toast Undo (Magical Restore)"]
+  Page --> Data["⋯ Menu (Export JSON / CSV, Import JSON, A4 PDF)"]
+```
+
+---
+
+## Keyboard Shortcuts & URL Params
+
+| Shortcut / Param | Action |
+| --- | --- |
+| `?page=n` | Open directly to page `n` (1-based) and skip the cover |
+| `ArrowLeft` / `ArrowRight` | Turn to the previous or next page |
+| `Home` / `End` | Jump to the first or last page |
+| `Escape` | Close eraser, edit form, page jumper, menu, or toast |
+
+---
+
 ## Project Structure
 
 ```text

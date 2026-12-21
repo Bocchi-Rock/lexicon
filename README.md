@@ -178,6 +178,22 @@ Single-word definitions work out of the box without any API key. To enable phras
 
 ---
 
+## License
+
+Lexicon's original source code is licensed under the MIT License.
+
+You are free to use, modify, distribute, and commercially
+use the original code, subject to the MIT License terms.
+
+Third-party dictionary content, audio, fonts, and other
+resources are not covered by this license and remain
+subject to their respective licensing terms.
+
+See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)
+for details.
+
+---
+
 ## Running Tests
 
 **Frontend tests:**

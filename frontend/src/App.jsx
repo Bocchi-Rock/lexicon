@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { getCookies, setCookie, loadWords, removeWord } from "./cookies.js";
 import { playFx } from "./themeFx.js";
-import { POLICIES } from "./legal.js";
+import { POLICIES, POLICY_META } from "./legal.js";
+import brandIcon from "./assets/icon.png";
 import {
   PER_PAGE,
   parsePageParam,
@@ -19,6 +20,44 @@ const THEMES = {
   classic: "#2f5d8c", kraft: "#a9743f", chalkboard: "#2e5443", midnight: "#3b2f5c",
   wisteria: "#9675df", tide: "#278da4", sage: "#719b65",
 };
+
+const KONAMI_CODE = [
+  "ArrowUp", "ArrowUp", "ArrowDown", "ArrowDown",
+  "ArrowLeft", "ArrowRight", "ArrowLeft", "ArrowRight",
+  "b", "a",
+];
+
+const BOOK_QUOTES = [
+  "“A room without books is like a body without a soul.” — Cicero",
+  "“Words are, of course, the most potent drug used by mankind.” — Kipling",
+  "“So many books, so little time.” — Frank Zappa",
+  "“One glance at a book and you hear the voice of another person.” — Carl Sagan",
+  "“There is no friend as loyal as a book.” — Hemingway",
+  "“I declare after all there is no enjoyment like reading!” — Jane Austen",
+  "“There is no frigate like a book to take us lands away.” — Emily Dickinson",
+  "“Some books are to be tasted, others to be swallowed, and some few to be chewed and digested.” — Francis Bacon",
+  "“Reading is to the mind what exercise is to the body.” — Joseph Addison",
+  "“Books are the treasured wealth of the world.” — Henry David Thoreau",
+  "“How many a man has dated a new era in his life from the reading of a book.” — Henry David Thoreau",
+  "“The reading of all good books is like conversation with the finest minds of past centuries.” — René Descartes",
+];
+
+const CHARGE_SPARKS = [
+  { x: "10%", y: "0%", fx: "-28px", fy: "-36px", delay: "0s" },
+  { x: "32%", y: "0%", fx: "-10px", fy: "-42px", delay: ".14s" },
+  { x: "54%", y: "0%", fx: "6px", fy: "-44px", delay: ".05s" },
+  { x: "78%", y: "0%", fx: "18px", fy: "-38px", delay: ".22s" },
+  { x: "96%", y: "18%", fx: "38px", fy: "-22px", delay: ".09s" },
+  { x: "100%", y: "50%", fx: "48px", fy: "0px", delay: ".18s" },
+  { x: "96%", y: "82%", fx: "38px", fy: "22px", delay: ".28s" },
+  { x: "78%", y: "100%", fx: "18px", fy: "38px", delay: ".11s" },
+  { x: "52%", y: "100%", fx: "0px", fy: "44px", delay: ".25s" },
+  { x: "26%", y: "100%", fx: "-14px", fy: "40px", delay: ".04s" },
+  { x: "4%", y: "82%", fx: "-38px", fy: "22px", delay: ".19s" },
+  { x: "0%", y: "50%", fx: "-48px", fy: "0px", delay: ".08s" },
+  { x: "4%", y: "18%", fx: "-38px", fy: "-22px", delay: ".27s" },
+  { x: "66%", y: "100%", fx: "10px", fy: "42px", delay: ".32s" },
+];
 
 // Prefer natural-sounding voices (like "Microsoft ... Online (Natural)" in Edge
 // or "Google UK English" in Chrome) in the right accent
@@ -78,6 +117,19 @@ function downloadText(filename, content, mimeType) {
   URL.revokeObjectURL(url);
 }
 
+function renderLinkedText(text) {
+  const parts = String(text).split(/(https?:\/\/[^\s]+?)(?=[.,;:!?)]*(?:\s|$))/g);
+  return parts.map((part, i) =>
+    /^https?:\/\//.test(part) ? (
+      <a key={i} href={part} target="_blank" rel="noopener noreferrer">
+        {part}
+      </a>
+    ) : (
+      part
+    )
+  );
+}
+
 export default function App() {
   const [input, setInput] = useState("");
   const [entries, setEntries] = useState([]);
@@ -108,6 +160,12 @@ export default function App() {
   const [revealed, setRevealed] = useState([]);
   const [fading, setFading] = useState([]);     // words being rubbed out
   const [restoring, setRestoring] = useState([]); // words magically restored
+  const [magicBurst, setMagicBurst] = useState(false); // easter egg shimmer
+  const [chargingNav, setChargingNav] = useState(""); // "prev" | "next" while holding
+  const konamiRef = useRef([]);
+  const titleClicksRef = useRef({ count: 0, timer: null, quoteIndex: 0 });
+  const navHoldRef = useRef({ delayTimer: null, fireTimer: null, fired: false });
+  const magicTimer = useRef(null);
   const [erasingMeaning, setErasingMeaning] = useState("");
   const [rewritingMeaning, setRewritingMeaning] = useState("");
   const [editingWord, setEditingWord] = useState("");
@@ -123,23 +181,22 @@ export default function App() {
   const closing = useRef(null); // the closing animation, while it runs
 
   const lifted = { transform: "rotateY(-110deg)" };
+  const gentleLifted = { transform: "rotateY(-28deg)", opacity: 0 };
   const flat = { transform: "rotateY(0deg)" };
   const timing = { duration: 700, easing: "ease-in-out" };
   const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const flipTiming = () => (reduced() ? { duration: 320, easing: "ease-out" } : timing);
+  const flipPose = () => (reduced() ? gentleLifted : { ...lifted, opacity: 0 });
 
   function dismissToast() {
     clearTimeout(toastTimer.current);
     clearTimeout(toastHideTimer.current);
     setToast((prev) => {
       if (!prev) return null;
-      if (reduced()) {
-        setUndoData(null);
-        return null;
-      }
       toastHideTimer.current = setTimeout(() => {
         setToast(null);
         setUndoData(null);
-      }, 480);
+      }, reduced() ? 320 : 480);
       return { ...prev, closing: true };
     });
   }
@@ -162,10 +219,9 @@ export default function App() {
   // Like "previous page": the notebook swings back over the policy
   function closePolicy() {
     if (!policyRef.current || closing.current) return;
-    if (reduced()) return setPolicy("");
     const target = coverRef.current || sheetRef.current;
     target.style.zIndex = 5;
-    const animation = target.animate([lifted, flat], timing);
+    const animation = target.animate([reduced() ? gentleLifted : lifted, flat], flipTiming());
     closing.current = { animation, target };
     animation.onfinish = () => {
       target.style.zIndex = "";
@@ -179,13 +235,13 @@ export default function App() {
     if (name === policy && !closing.current) return closePolicy();
     stopClosing();
     const top = policyRef.current || coverRef.current || sheetRef.current;
-    if (name !== policy && !reduced()) {
+    if (name !== policy) {
       const copy = top.cloneNode(true);
       copy.classList.add("ghost");
       copy.setAttribute("aria-hidden", "true");
       Object.assign(copy.style, { position: "absolute", inset: "0", zIndex: 6, pointerEvents: "none" });
       top.parentNode.append(copy);
-      copy.animate([flat, { ...lifted, opacity: 0 }], timing).onfinish = () => copy.remove();
+      copy.animate([flat, flipPose()], flipTiming()).onfinish = () => copy.remove();
     }
     setPolicy(name);
   }
@@ -212,7 +268,31 @@ export default function App() {
     if ("speechSynthesis" in window) speechSynthesis.getVoices();
   }, []);
 
-  // Keyboard shortcuts: Escape closes tools/dialogs; arrows & Home/End turn pages
+  function triggerMagic(text) {
+    clearTimeout(magicTimer.current);
+    setMagicBurst(false);
+    requestAnimationFrame(() => {
+      setMagicBurst(true);
+      magicTimer.current = setTimeout(() => setMagicBurst(false), reduced() ? 650 : 1200);
+    });
+    if (text) showToast(text, { duration: 5200 });
+  }
+
+  function handleTitleClick() {
+    const tracker = titleClicksRef.current;
+    clearTimeout(tracker.timer);
+    tracker.count += 1;
+    if (tracker.count >= 3) {
+      tracker.count = 0;
+      const quote = BOOK_QUOTES[tracker.quoteIndex % BOOK_QUOTES.length];
+      tracker.quoteIndex += 1;
+      triggerMagic(quote);
+      return;
+    }
+    tracker.timer = setTimeout(() => { tracker.count = 0; }, 550);
+  }
+
+  // Keyboard shortcuts: Escape closes tools/dialogs; arrows & Home/End turn pages; Konami code!
   useEffect(() => {
     const onKey = (event) => {
       if (event.key === "Escape") {
@@ -226,9 +306,25 @@ export default function App() {
         return;
       }
 
-      if (cover !== "open" || policy || editingWord || jumping) return;
       const tag = event.target?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || event.target?.isContentEditable) {
+      const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || event.target?.isContentEditable;
+
+      if (!typing) {
+        const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+        const seq = [...konamiRef.current, key].slice(-KONAMI_CODE.length);
+        konamiRef.current = seq;
+        if (seq.length === KONAMI_CODE.length && seq.every((k, i) => k === KONAMI_CODE[i])) {
+          konamiRef.current = [];
+          triggerMagic("✦ Secret library unlocked. Every page smells faintly of old parchment.");
+          return;
+        }
+      }
+
+      if (cover !== "open" || policy || editingWord || jumping || typing) return;
+
+      if (event.key === "?") {
+        event.preventDefault();
+        triggerMagic("✦ Marginalia: Try ?page=n, Arrow keys, Home/End, or secret spells in the lookup line.");
         return;
       }
 
@@ -250,10 +346,23 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [cover, policy, editingWord, jumping, page, lastPage]);
 
-  function openBook() {
+  function openBook(event) {
+    if (event?.shiftKey) {
+      setCover("open");
+      triggerMagic("✦ Speed-reader mode: opened in a single bound!");
+      return;
+    }
     setCover("opening");
     setTimeout(() => setCover("open"), 1200); // same length as the animation
   }
+
+  useEffect(() => {
+    console.info(
+      "%c❦ Lexicon%c — Curious reader? Try triple-clicking the title, pressing ?, the Konami code, or typing a spell like 'lumos' or 'nox'.",
+      "font-weight:bold;color:#e0636b;font-size:13px;",
+      "color:inherit;"
+    );
+  }, []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -264,6 +373,10 @@ export default function App() {
     clearTimeout(toastTimer.current);
     clearTimeout(toastHideTimer.current);
     clearTimeout(restoreTimer.current);
+    clearTimeout(magicTimer.current);
+    clearTimeout(titleClicksRef.current.timer);
+    clearTimeout(navHoldRef.current.delayTimer);
+    clearTimeout(navHoldRef.current.fireTimer);
     stopSpeaking();
   }, []);
 
@@ -303,7 +416,7 @@ export default function App() {
   // Photocopy the page before it changes, so the writing stays visible
   function flip(forward) {
     const sheet = sheetRef.current;
-    if (!sheet || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (!sheet) return;
     sheet.parentNode.querySelectorAll(".ghost").forEach((old) => old.remove());
 
     const copy = sheet.cloneNode(true);
@@ -314,16 +427,43 @@ export default function App() {
     // next: the old page flips away. previous: the earlier page flips back on top
     copy.style.zIndex = forward ? 2 : 0;
     const animation = forward
-      ? copy.animate([flat, { ...lifted, opacity: 0 }], timing)
-      : sheet.animate([lifted, flat], timing);
+      ? copy.animate([flat, flipPose()], flipTiming())
+      : sheet.animate([reduced() ? gentleLifted : lifted, flat], flipTiming());
     animation.onfinish = () => copy.remove();
+  }
+
+  // High-speed riffle of multiple pages when jumping to First or Last page
+  function rapidFlip(forward) {
+    const sheet = sheetRef.current;
+    if (!sheet) return;
+    sheet.parentNode.querySelectorAll(".ghost").forEach((old) => old.remove());
+
+    const isReduced = reduced();
+    const count = isReduced ? 3 : 6;
+    const stepMs = isReduced ? 55 : 38;
+    const duration = isReduced ? 170 : 210;
+    const endPose = isReduced ? gentleLifted : { transform: "rotateY(-118deg)", opacity: 0 };
+    const startPose = isReduced ? gentleLifted : { transform: "rotateY(-118deg)", opacity: 0.2 };
+
+    for (let i = 0; i < count; i++) {
+      const copy = sheet.cloneNode(true);
+      copy.classList.add("ghost");
+      copy.setAttribute("aria-hidden", "true");
+      copy.style.zIndex = forward ? count + 2 - i : i + 2;
+      sheet.parentNode.append(copy);
+
+      const anim = forward
+        ? copy.animate([flat, endPose], { duration, delay: i * stepMs, easing: "cubic-bezier(.22, .61, .36, 1)", fill: "both" })
+        : copy.animate([startPose, flat], { duration, delay: i * stepMs, easing: "cubic-bezier(.22, .61, .36, 1)", fill: "both" });
+      anim.onfinish = () => copy.remove();
+    }
   }
 
   function syncUrlPage(targetPage) {
     window.history.replaceState(null, "", buildPageUrl(window.location.href, targetPage));
   }
 
-  function turnTo(next, { updateUrl = true } = {}) {
+  function turnTo(next, { updateUrl = true, rapid = false } = {}) {
     clearTimeout(timer.current);
     setJumping(false);
     if (next === page) {
@@ -331,7 +471,8 @@ export default function App() {
       return;
     }
     stopSpeaking();
-    flip(next > page);
+    if (rapid) rapidFlip(next > page);
+    else flip(next > page);
     setPage(next);
     if (updateUrl) syncUrlPage(next);
   }
@@ -344,6 +485,47 @@ export default function App() {
     clearTimeout(timer.current);
     setUndoData(null);
     dismissToast();
+
+    // Secret easter-egg words (don't pollute words.json)
+    const secret = word.toLowerCase();
+    if (secret === "abracadabra" || secret === "lumos" || secret === "wingardium leviosa") {
+      setInput("");
+      return triggerMagic("✦ A soft golden lantern illuminates the margins of Lexicon.");
+    }
+    if (secret === "nox") {
+      setInput("");
+      if (theme !== "midnight") {
+        setCookie("theme", "midnight");
+        playFx("midnight", { x: window.innerWidth / 2, y: window.innerHeight / 2 }, () => setTheme("midnight"));
+      }
+      return triggerMagic("🌙 Nox! Switched to Midnight ink.");
+    }
+    if (secret === "alohomora") {
+      setInput("");
+      return triggerMagic("✦ A faint click echoes from the binding—every bookmark feels lighter.");
+    }
+    if (secret === "open sesame" || secret === "sesame") {
+      setInput("");
+      return triggerMagic("✦ Open, sesame! The treasury of words awaits.");
+    }
+    if (secret === "lorem ipsum") {
+      setInput("");
+      return triggerMagic("✦ Classical Latin filler detected. No actual definitions were harmed.");
+    }
+    if (secret === "hello world") {
+      setInput("");
+      return triggerMagic("👋 Hello, reader! Happy word collecting.");
+    }
+    if (secret === "xyzzy") {
+      setInput("");
+      return triggerMagic("Nothing happens… except a dusty breeze whispers through the pages.");
+    }
+    if (secret === "lexicon:stats") {
+      const totalPages = Math.max(1, Math.ceil(entries.length / PER_PAGE));
+      const mastered = entries.filter((e) => e.mastered).length;
+      setInput("");
+      return triggerMagic(`✦ Colophon: ${entries.length} words · ${mastered} mastered · ${totalPages} page${totalPages === 1 ? "" : "s"}.`);
+    }
 
     // Already saved (including normalized matches like "the Plague" -> "plague")? Just turn to its page
     let index = findSavedMatch(entries, word);
@@ -508,14 +690,14 @@ export default function App() {
     const result = await patchEntry(
       entry.word,
       { part_of_speech: next.part_of_speech, meaning: next.meaning },
-      { minDurationMs: reduced() ? 0 : 420 }
+      { minDurationMs: reduced() ? 280 : 420 }
     );
     setErasingMeaning("");
     if (result) {
       setRewritingMeaning(entry.word);
       setTimeout(() => {
         setRewritingMeaning((cur) => (cur === entry.word ? "" : cur));
-      }, 520);
+      }, reduced() ? 320 : 520);
     }
   }
 
@@ -602,7 +784,7 @@ export default function App() {
         if (idx >= 0) turnTo(Math.floor(idx / PER_PAGE));
       }
       setRestoring(pending.entries.map((e) => e.word.toLowerCase()));
-      restoreTimer.current = setTimeout(() => setRestoring([]), reduced() ? 0 : 1200);
+      restoreTimer.current = setTimeout(() => setRestoring([]), reduced() ? 800 : 1200);
       showToast("✦ Restored.");
     } catch (error) {
       showToast(error.message, { tone: "error", duration: 5500 });
@@ -657,8 +839,54 @@ export default function App() {
     const num = Number.parseInt(jumpInput, 10);
     setJumping(false);
     if (Number.isNaN(num)) return;
+    if (num <= 0) {
+      return triggerMagic("Page 0? Only the front cover lives there!");
+    }
+    if (num === 42 && lastPage + 1 < 42) {
+      return triggerMagic("42 — The answer to life, the universe, and every word in Lexicon.");
+    }
+    if (num === 404 && lastPage + 1 < 404) {
+      return triggerMagic("Page 404: This page was torn out by a mysterious scribe.");
+    }
+    if (num === 1337 && lastPage + 1 < 1337) {
+      return triggerMagic("✦ Page 1337: Written in invisible ink.");
+    }
     const clamped = Math.min(Math.max(1, num), lastPage + 1);
     turnTo(clamped - 1);
+  }
+
+  function cancelNavHold() {
+    const hold = navHoldRef.current;
+    clearTimeout(hold.delayTimer);
+    clearTimeout(hold.fireTimer);
+    setChargingNav("");
+  }
+
+  function startNavHold(direction) {
+    const targetPage = direction === "prev" ? 0 : lastPage;
+    if ((direction === "prev" && page === 0) || (direction === "next" && page >= lastPage)) return;
+    cancelNavHold();
+    const hold = navHoldRef.current;
+    hold.fired = false;
+    hold.delayTimer = setTimeout(() => {
+      setChargingNav(direction);
+    }, 500);
+    hold.fireTimer = setTimeout(() => {
+      hold.fired = true;
+      setChargingNav("");
+      turnTo(targetPage, { rapid: true });
+      showToast(direction === "prev" ? "⚡ Jumped to first page." : "⚡ Jumped to last page.", { duration: 2200 });
+    }, 1200);
+  }
+
+  function handleNavClick(direction) {
+    const hold = navHoldRef.current;
+    cancelNavHold();
+    if (hold.fired) {
+      hold.fired = false;
+      return;
+    }
+    turnTo(direction === "prev" ? page - 1 : page + 1);
   }
 
   function revealCard(word) {
@@ -690,27 +918,57 @@ export default function App() {
           </button>
         ))}
       </nav>
-      {policy && (
-        <section key={policy} ref={policyRef} className={`policy tone-${Object.keys(POLICIES).indexOf(policy)}`} role="dialog" aria-label={policy}>
-          <button onClick={closePolicy} autoFocus>Close page</button>
-          <header className="policy-title">
-            <span aria-hidden="true">❦</span>
-            <h2>{policy}</h2>
-            <p>Lexicon</p>
-          </header>
-          <ol>
-            {POLICIES[policy].map(([heading, text]) => (
-              <li key={heading}>
-                <h3>{heading}</h3>
-                <p>{text}</p>
-              </li>
-            ))}
-          </ol>
-        </section>
-      )}
-      <div className="page" ref={sheetRef}>
+      {policy && (() => {
+        const policyNames = Object.keys(POLICIES);
+        const policyIndex = policyNames.indexOf(policy);
+        const current = POLICIES[policy];
+        const romans = ["I", "II", "III", "IV", "V", "VI", "VII"];
+        return (
+          <section
+            key={policy}
+            ref={policyRef}
+            className={`policy tone-${policyIndex}`}
+            role="dialog"
+            aria-label={policy}
+          >
+            <div className="policy-topbar">
+              <button type="button" className="policy-back" onClick={closePolicy} autoFocus>
+                ← Back to notebook
+              </button>
+              <span className="policy-badge">{current.label}</span>
+            </div>
+
+            <header className="policy-title">
+              <h2>{policy}</h2>
+              <p className="policy-subtitle">{current.subtitle}</p>
+              <div className="policy-rule" aria-hidden="true" />
+              <p className="policy-summary">{current.summary}</p>
+            </header>
+
+            <ol className="policy-ledger">
+              {current.sections.map(([heading, text], i) => (
+                <li key={heading} style={{ animationDelay: `${Math.min(i, 5) * 45}ms` }}>
+                  <span className="policy-num" aria-hidden="true">{romans[i] || i + 1}</span>
+                  <div className="policy-entry">
+                    <h3>{heading}</h3>
+                    <p>{renderLinkedText(text)}</p>
+                  </div>
+                </li>
+              ))}
+            </ol>
+
+            <footer className="policy-footer">
+              <span>Lexicon · {current.label}</span>
+              <span>Last updated {POLICY_META.updated}</span>
+            </footer>
+          </section>
+        );
+      })()}
+      <div className={`page ${magicBurst ? "magic-shimmer" : ""}`} ref={sheetRef}>
         <header>
-          <h1>Lexicon</h1>
+          <h1 className="brand-title" onClick={handleTitleClick}>
+            <span>Lexicon</span>
+          </h1>
           <div className="tools">
             {quizMode && rows.length > 0 && (
               <button
@@ -804,7 +1062,15 @@ export default function App() {
           <tbody>
             {isFiltering && !shown.length && (
               <tr className="empty-filter">
-                <td colSpan={2}>No saved word matches that.</td>
+                <td colSpan={2}>
+                  {query === "waldo"
+                    ? "Still hiding between pages…"
+                    : query === "easter egg" || query === "easter eggs"
+                      ? "🥚 You found one! Try triple-clicking the title, pressing ?, or typing a spell."
+                      : query === "invisible ink"
+                        ? "Look closely… nothing is written here (or is it?)."
+                        : "No saved word matches that."}
+                </td>
               </tr>
             )}
             {rows.map((e) => {
@@ -976,15 +1242,36 @@ export default function App() {
         </div>
 
         <nav>
-          <button onClick={() => turnTo(page - 1)} disabled={page === 0}>Previous page</button>
+          <button
+            type="button"
+            className={`nav-btn nav-prev ${chargingNav === "prev" ? "charging" : ""}`}
+            onPointerDown={() => startNavHold("prev")}
+            onPointerUp={cancelNavHold}
+            onPointerLeave={cancelNavHold}
+            onPointerCancel={cancelNavHold}
+            onClick={() => handleNavClick("prev")}
+            disabled={page === 0}
+            title="Click for previous page · Hold to jump to first"
+          >
+            <span>Previous page</span>
+            {chargingNav === "prev" && (
+              <span className="charge-sparks" aria-hidden="true">
+                {CHARGE_SPARKS.map((s, i) => (
+                  <i
+                    key={i}
+                    className="charge-spark"
+                    style={{ left: s.x, top: s.y, "--fx": s.fx, "--fy": s.fy, "--d": s.delay }}
+                  />
+                ))}
+              </span>
+            )}
+          </button>
           {jumping ? (
-            <form className="page-jump-form" onSubmit={submitJump}>
+            <form className="page-jump-form" noValidate onSubmit={submitJump}>
               <label>
                 Page{" "}
                 <input
                   type="number"
-                  min={1}
-                  max={lastPage + 1}
                   value={jumpInput}
                   onChange={(e) => setJumpInput(e.target.value)}
                   onKeyDown={(e) => e.key === "Escape" && setJumping(false)}
@@ -1005,61 +1292,111 @@ export default function App() {
               Page {page + 1} of {lastPage + 1}
             </button>
           )}
-          <button onClick={() => turnTo(page + 1)} disabled={page >= lastPage}>Next page</button>
+          <button
+            type="button"
+            className={`nav-btn nav-next ${chargingNav === "next" ? "charging" : ""}`}
+            onPointerDown={() => startNavHold("next")}
+            onPointerUp={cancelNavHold}
+            onPointerLeave={cancelNavHold}
+            onPointerCancel={cancelNavHold}
+            onClick={() => handleNavClick("next")}
+            disabled={page >= lastPage}
+            title="Click for next page · Hold to jump to last"
+          >
+            <span>Next page</span>
+            {chargingNav === "next" && (
+              <span className="charge-sparks" aria-hidden="true">
+                {CHARGE_SPARKS.map((s, i) => (
+                  <i
+                    key={i}
+                    className="charge-spark"
+                    style={{ left: s.x, top: s.y, "--fx": s.fx, "--fy": s.fy, "--d": s.delay }}
+                  />
+                ))}
+              </span>
+            )}
+          </button>
         </nav>
       </div>
 
     </main>
 
       <section className="print-only" aria-hidden="true">
-        <header className="print-header">
-          <div className="print-crest" aria-hidden="true">❦</div>
-          <h1>Lexicon</h1>
-          <p className="print-subtitle">Personal Vocabulary &amp; Phrase Collection</p>
-          <div className="print-meta">
-            <span>{shown.length} {shown.length === 1 ? "entry" : "entries"}</span>
-            <span>★ {shown.filter((e) => e.mastered).length} mastered</span>
-            <span>☆ {shown.filter((e) => !e.mastered).length} learning</span>
-            {statusFilter !== "all" && <span>Filter: {statusFilter}</span>}
-            {query && <span>Search: “{search.trim()}”</span>}
-            <span>{new Date().toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}</span>
-          </div>
-        </header>
-
-        <table className="print-table">
-          <thead>
-            <tr>
-              <th>Word</th>
-              <th>Meaning &amp; Notes</th>
-            </tr>
-          </thead>
-          <tbody>
-            {shown.map((e, i) => (
-              <tr key={e.word}>
-                <td className="print-word-col">
-                  <div className="print-word-line">
-                    <span className="print-num">{i + 1}.</span>
-                    <strong>{e.word}</strong>
-                    {e.mastered && <span className="print-star" title="Mastered">★</span>}
+        {(() => {
+          const printMastered = shown.filter((e) => e.mastered).length;
+          const printLearning = shown.length - printMastered;
+          const masteryPct = shown.length ? Math.round((printMastered / shown.length) * 100) : 0;
+          return (
+            <>
+              <header className="print-header">
+                <div className="print-brand">
+                  <img src={brandIcon} alt="" className="print-logo" />
+                  <div>
+                    <h1>Lexicon</h1>
+                    <p className="print-subtitle">Personal Vocabulary &amp; Phrase Collection</p>
                   </div>
-                  <div className="print-word-meta">
-                    {e.phonetic && <span className="print-ipa">{e.phonetic}</span>}
-                    <span className="print-pos">{e.part_of_speech}</span>
+                </div>
+                <div className="print-progress-wrap">
+                  <div className="print-progress-label">
+                    <span>Mastery</span>
+                    <span>{masteryPct}% ({printMastered}/{shown.length})</span>
                   </div>
-                </td>
-                <td className="print-meaning-col">
-                  <p className="print-meaning">{e.meaning}</p>
-                  {e.note && <p className="print-note"><span>Note:</span> {e.note}</p>}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+                  <div className="print-progress-bar">
+                    <div className="print-progress-fill" style={{ width: `${masteryPct}%` }} />
+                  </div>
+                </div>
+                <div className="print-meta">
+                  <span className="print-chip">{shown.length} {shown.length === 1 ? "entry" : "entries"}</span>
+                  <span className="print-chip is-mastered">★ {printMastered} mastered</span>
+                  <span className="print-chip">☆ {printLearning} learning</span>
+                  {statusFilter !== "all" && <span className="print-chip">Filter: {statusFilter}</span>}
+                  {query && <span className="print-chip">Search: “{search.trim()}”</span>}
+                  <span className="print-chip">{new Date().toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}</span>
+                </div>
+              </header>
 
-        <footer className="print-footer">
-          <span>❦</span>
-          <span>Lexicon · {shown.length} {shown.length === 1 ? "word" : "words"}</span>
-        </footer>
+              <table className="print-table">
+                <thead>
+                  <tr>
+                    <th>Word &amp; Phonetics</th>
+                    <th>Meaning &amp; Personal Notes</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shown.map((e, i) => (
+                    <tr key={e.word} className={e.mastered ? "print-row-mastered" : ""}>
+                      <td className="print-word-col">
+                        <div className="print-word-line">
+                          <span className="print-num">{String(i + 1).padStart(2, "0")}</span>
+                          <strong>{e.word}</strong>
+                          <span className={`print-status ${e.mastered ? "mastered" : ""}`}>
+                            {e.mastered ? "★" : "☆"}
+                          </span>
+                        </div>
+                        <div className="print-word-meta">
+                          {e.phonetic && <span className="print-ipa">{e.phonetic}</span>}
+                          <span className="print-pos">{e.part_of_speech}</span>
+                        </div>
+                      </td>
+                      <td className="print-meaning-col">
+                        <p className="print-meaning">{e.meaning}</p>
+                        {e.note && <p className="print-note"><span>Note:</span> {e.note}</p>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+
+              <footer className="print-footer">
+                <span className="print-footer-brand">
+                  <img src={brandIcon} alt="" className="print-footer-logo" />
+                  Lexicon · Printed Edition
+                </span>
+                <span>{shown.length} {shown.length === 1 ? "word" : "words"} · {printMastered} mastered</span>
+              </footer>
+            </>
+          );
+        })()}
       </section>
 
       <div className={`themes ${themeOpen ? "open" : ""}`}>

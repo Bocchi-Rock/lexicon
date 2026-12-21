@@ -177,7 +177,7 @@ const BG = {
 
 // Draw the effect over the page, and call apply() halfway, while the screen is covered
 export function playFx(theme, origin, apply) {
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return apply();
+  const isReduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const W = innerWidth, H = innerHeight, dpr = Math.min(2, devicePixelRatio || 1);
   const canvas = document.createElement("canvas");
   canvas.className = "fx-canvas";
@@ -187,7 +187,21 @@ export function playFx(theme, origin, apply) {
   ctx.scale(dpr, dpr);
   document.body.append(canvas);
 
-  const draw = FX[theme](W, H, origin, BG[theme], COLS[theme], W < 600);
+  const duration = isReduced ? 450 : END;
+  const swapAt = isReduced ? duration * 0.5 : SWAP;
+  const draw = isReduced
+    ? (c, t) => {
+        const p = Math.min(1, t / duration);
+        const alpha = Math.sin(p * Math.PI) * 0.6;
+        const grad = c.createRadialGradient(origin.x, origin.y, 0, origin.x, origin.y, Math.hypot(W, H));
+        grad.addColorStop(0, BG[theme]);
+        grad.addColorStop(1, COLS[theme]?.[0] || BG[theme]);
+        c.globalAlpha = alpha;
+        c.fillStyle = grad;
+        c.fillRect(0, 0, W, H);
+        c.globalAlpha = 1;
+      }
+    : FX[theme](W, H, origin, BG[theme], COLS[theme], W < 600);
   const start = performance.now();
   let applied = false;
 
@@ -195,8 +209,8 @@ export function playFx(theme, origin, apply) {
     const t = now - start;
     ctx.clearRect(0, 0, W, H);
     draw(ctx, t);
-    if (!applied && t >= SWAP) { applied = true; apply(); }
-    if (t > END) return canvas.remove();
+    if (!applied && t >= swapAt) { applied = true; apply(); }
+    if (t > duration) return canvas.remove();
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);

@@ -37,4 +37,8 @@ Lexicon's original source code is licensed under the MIT License.
 
 This does not mean that third-party dictionary content, audio files, generated content, libraries, or other external resources are relicensed under MIT.
 
+<<<<<<< HEAD
 Please review the applicable third-party licenses before redistributing those materials.
+=======
+Please review the applicable third-party licenses before redistributing those materials.
+>>>>>>> 6ec565ad714eaf5aef01a2bd238a5bff92049eb5

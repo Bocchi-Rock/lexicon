@@ -207,4 +207,8 @@ resources are not covered by this license and remain
 subject to their respective licensing terms.
 
 See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)
+<<<<<<< HEAD
 for details.
+=======
+for details.
+>>>>>>> 6ec565ad714eaf5aef01a2bd238a5bff92049eb5

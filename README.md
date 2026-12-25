@@ -9,13 +9,16 @@
   - Multi-word phrases (up to 120 characters) are explained via OpenAI.
   - **Sentence context (`**word**`)**: Enter a full sentence with a word or phrase wrapped in `**...**` (e.g., `Doubts began to **plague** her mind.`) to have OpenAI explain what that word means and how it works in that sentence.
   - Duplicate lookups are matched case-insensitively and jump straight to the saved word's page.
-- **Tactile notebook UI**:
-  - Opening cover animation, 3D page-turn flips, and 7 selectable color themes (`classic`, `kraft`, `chalkboard`, `midnight`, `wisteria`, `tide`, `sage`) saved in a cookie.
-  - Scroll-style pop-up toast notifications and reduced-motion accessibility support.
+- **Tactile notebook UI & SFX**:
+  - Hardcover front cover with ribbed spine, gold-trimmed bookplate, live word count, and 3D opening animation (`Shift + Click` for instant open).
+  - 3D page-turn flips, rapid multi-page riffle when jumping to the first/last page, and 7 selectable color themes (`classic`, `kraft`, `chalkboard`, `midnight`, `wisteria`, `tide`, `sage`) saved in a cookie.
+  - Procedural **Web Audio SFX** (cover open, paper page flips, rapid riffle, eraser brush, magical restore chime, mastered star ping, and scroll toast) with a toolbar mute/unmute toggle (`🔊` / `🔇`, saved in the `sfx` cookie).
+  - Scroll-style pop-up toast notifications and reduced-motion accessibility support (toning down motion while keeping the notebook feel).
 - **Smart page navigation**:
   - Automatically opens to your last written page on launch.
   - Deep-link to any page with `?page=n` (e.g., `http://localhost:5173/?page=2`), skipping the cover and syncing `?page=` as you turn pages.
-  - Click `Page X of Y` to jump to a specific page, or use keyboard shortcuts (`ArrowLeft` / `ArrowRight`, `Home` / `End`, and `Escape`).
+  - Hold **Previous page** or **Next page** (for `0.5s`+) to charge up with inward-attracted particles and riffle straight to the first or last page.
+  - Click `Page X of Y` to jump to a specific page, or use keyboard shortcuts (`ArrowLeft` / `ArrowRight`, `Home` / `End`, `?`, and `Escape`).
 - **Study & editing tools**:
   - **Pronounce (`🔊`)**: Plays the dictionary audio clip if available, falling back to browser text-to-speech (`speechSynthesis`).
   - **Cycle definitions (`1/N ↻`)**: Switch between multiple dictionary meanings with an erase-and-rewrite animation.
@@ -116,8 +119,9 @@ flowchart TD
 │       ├── App.css             # Notebook, animations, themes, and print/PDF styles
 │       ├── notebookUtils.js    # URL page parsing, filtering, CSV & JSON helpers
 │       ├── notebookUtils.test.js # Frontend unit tests
-│       ├── cookies.js          # Theme persistence & legacy word cookie migration
-│       ├── legal.js            # Policy bookmark pages
+│       ├── cookies.js          # Theme, SFX & legacy word cookie helpers
+│       ├── legal.js            # Policy appendix pages
+│       ├── sfx.js              # Procedural Web Audio API sound effects
 │       └── themeFx.js          # Theme transition canvas effects
 └── README.md
 ```
@@ -158,7 +162,7 @@ Single-word definitions work out of the box without any API key. To enable phras
    OPENAI_API_KEY=your_api_key_here
    ```
    Optional environment variables supported by `backend/app.py`:
-   - `OPENAI_MODEL` (defaults to `gpt-5-nano`)
+   - `OPENAI_MODEL` (defaults to `gpt-6-luna`)
    - `OPENAI_BASE_URL` (defaults to `https://api.openai.com/v1`)
 3. Restart `python app.py`.
 

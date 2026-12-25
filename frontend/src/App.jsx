@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { getCookies, setCookie, loadWords, removeWord } from "./cookies.js";
 import { playFx } from "./themeFx.js";
 import { POLICIES, POLICY_META } from "./legal.js";
+import { isSfxEnabled, setSfxEnabled, playSfx } from "./sfx.js";
 import brandIcon from "./assets/icon.png";
 import {
   PER_PAGE,
@@ -141,6 +142,7 @@ export default function App() {
   });
   const [themeOpen, setThemeOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [sfxOn, setSfxOn] = useState(() => isSfxEnabled());
   const [toast, setToast] = useState(null);
   const [undoData, setUndoData] = useState(null);
   const [busy, setBusy] = useState(true);
@@ -201,12 +203,20 @@ export default function App() {
     });
   }
 
-  function showToast(text, { tone = "info", duration = 4500 } = {}) {
+  function showToast(text, { tone = "info", duration = 4500, silent = false } = {}) {
     clearTimeout(toastTimer.current);
     clearTimeout(toastHideTimer.current);
     if (!text) return dismissToast();
+    if (!silent) playSfx("toast");
     setToast({ id: Date.now() + Math.random(), text, tone, closing: false });
     toastTimer.current = setTimeout(() => dismissToast(), duration);
+  }
+
+  function toggleSfx() {
+    const next = !sfxOn;
+    setSfxOn(next);
+    setSfxEnabled(next);
+    if (next) playSfx("starOn");
   }
 
   function stopClosing() {
@@ -219,6 +229,7 @@ export default function App() {
   // Like "previous page": the notebook swings back over the policy
   function closePolicy() {
     if (!policyRef.current || closing.current) return;
+    playSfx("pageTurn");
     const target = coverRef.current || sheetRef.current;
     target.style.zIndex = 5;
     const animation = target.animate([reduced() ? gentleLifted : lifted, flat], flipTiming());
@@ -233,6 +244,7 @@ export default function App() {
   // Like "next page": a copy of what you see flips away, revealing the policy
   function openBookmark(name) {
     if (name === policy && !closing.current) return closePolicy();
+    playSfx("pageTurn");
     stopClosing();
     const top = policyRef.current || coverRef.current || sheetRef.current;
     if (name !== policy) {
@@ -270,12 +282,13 @@ export default function App() {
 
   function triggerMagic(text) {
     clearTimeout(magicTimer.current);
+    playSfx("restore");
     setMagicBurst(false);
     requestAnimationFrame(() => {
       setMagicBurst(true);
       magicTimer.current = setTimeout(() => setMagicBurst(false), reduced() ? 650 : 1200);
     });
-    if (text) showToast(text, { duration: 5200 });
+    if (text) showToast(text, { duration: 5200, silent: true });
   }
 
   function handleTitleClick() {
@@ -347,6 +360,7 @@ export default function App() {
   }, [cover, policy, editingWord, jumping, page, lastPage]);
 
   function openBook(event) {
+    playSfx("coverOpen");
     if (event?.shiftKey) {
       setCover("open");
       triggerMagic("✦ Speed-reader mode: opened in a single bound!");
@@ -471,6 +485,7 @@ export default function App() {
       return;
     }
     stopSpeaking();
+    playSfx(rapid ? "rapidTurn" : "pageTurn");
     if (rapid) rapidFlip(next > page);
     else flip(next > page);
     setPage(next);
@@ -548,6 +563,7 @@ export default function App() {
       const wordPage = Math.max(0, Math.floor(index / PER_PAGE));
       setEntries(words);
       setInput("");
+      if (words.length > entries.length) playSfx("lookup");
       turnTo(wordPage);
       if (Array.isArray(data.added_words) && data.added_words.length > 1) {
         showToast(`Explained ${data.added_words.length} highlighted words in context.`);
@@ -679,12 +695,14 @@ export default function App() {
 
   async function toggleMastered(entry, forceState) {
     const nextState = typeof forceState === "boolean" ? forceState : !entry.mastered;
-    await patchEntry(entry.word, { mastered: nextState });
+    const res = await patchEntry(entry.word, { mastered: nextState });
+    if (res) playSfx(nextState ? "starOn" : "starOff");
   }
 
   async function cycleDefinition(entry) {
     if (busy || erasingMeaning) return;
     const { next } = getDefinitionState(entry);
+    playSfx("erase");
     setErasingMeaning(entry.word);
     setRewritingMeaning("");
     const result = await patchEntry(
@@ -741,6 +759,7 @@ export default function App() {
     setBusy(true);
     dismissToast();
     setUndoData(null);
+    playSfx("erase");
     setFading(word ? [word] : entries.map((e) => e.word));
     try {
       const target = word ? `/api/words/${encodeURIComponent(word)}` : "/api/words";
@@ -785,7 +804,8 @@ export default function App() {
       }
       setRestoring(pending.entries.map((e) => e.word.toLowerCase()));
       restoreTimer.current = setTimeout(() => setRestoring([]), reduced() ? 800 : 1200);
-      showToast("✦ Restored.");
+      playSfx("restore");
+      showToast("✦ Restored.", { silent: true });
     } catch (error) {
       showToast(error.message, { tone: "error", duration: 5500 });
     } finally {
@@ -870,6 +890,7 @@ export default function App() {
     hold.fired = false;
     hold.delayTimer = setTimeout(() => {
       setChargingNav(direction);
+      playSfx("charge");
     }, 500);
     hold.fireTimer = setTimeout(() => {
       hold.fired = true;
@@ -905,9 +926,32 @@ export default function App() {
     <main className={`book ${erasing ? "erasing-mode" : ""}`}>
       {cover !== "open" && (
         <div className={`cover ${cover}`} ref={coverRef}>
-          <button className="open-book" onClick={openBook} disabled={cover === "opening"} autoFocus>
-            <span className="title">Lexicon</span>
-            <span>Click to open</span>
+          <div className="cover-spine" aria-hidden="true">
+            <span />
+            <span />
+            <span />
+          </div>
+          <div className="cover-frame" aria-hidden="true" />
+          <div className="cover-ribbon" aria-hidden="true" />
+          <button
+            className="open-book"
+            onClick={openBook}
+            disabled={cover === "opening"}
+            title="Click to open (Shift + Click for instant open)"
+            autoFocus
+          >
+            <div className="cover-plate">
+              <img src={brandIcon} alt="" className="cover-logo" />
+              <span className="title">Lexicon</span>
+              <span className="cover-subtitle">Personal Vocabulary &amp; Phrase Notebook</span>
+              <span className="cover-rule" aria-hidden="true" />
+              <span className="cover-count">
+                {busy
+                  ? "Opening archive…"
+                  : `${entries.length} ${entries.length === 1 ? "word" : "words"} collected`}
+              </span>
+            </div>
+            <span className="cover-prompt">Click to open</span>
           </button>
         </div>
       )}
@@ -967,6 +1011,7 @@ export default function App() {
       <div className={`page ${magicBurst ? "magic-shimmer" : ""}`} ref={sheetRef}>
         <header>
           <h1 className="brand-title" onClick={handleTitleClick}>
+            <img src={brandIcon} alt="" className="brand-logo" />
             <span>Lexicon</span>
           </h1>
           <div className="tools">
@@ -979,6 +1024,16 @@ export default function App() {
                 {allRowWordsRevealed ? "Hide all" : "Reveal all"}
               </button>
             )}
+            <button
+              type="button"
+              className="sfx-toggle"
+              onClick={toggleSfx}
+              aria-pressed={sfxOn}
+              aria-label={sfxOn ? "Mute sound effects" : "Enable sound effects"}
+              title={sfxOn ? "Sound effects on (click to mute)" : "Sound effects muted (click to enable)"}
+            >
+              {sfxOn ? "🔊" : "🔇"}
+            </button>
             <button
               className="quiz-toggle"
               onClick={toggleQuizMode}

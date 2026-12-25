@@ -116,8 +116,21 @@ export function playSfx(name) {
         playNoise(ctx, { duration: 0.048, filterFreq: 1500 + i * 220, q: 1.4, gain: 0.06, start: offset });
       });
       break;
+    case "eraserPick":
+      playTone(ctx, { freq: 340, endFreq: 480, type: "sine", duration: 0.08, gain: 0.035 });
+      break;
     case "erase":
-      playNoise(ctx, { duration: 0.2, filterFreq: 1050, endFreq: 620, q: 0.85, gain: 0.075 });
+      // 4 rhythmic rubber-on-paper rub strokes matching the 0.7s rub-out animation
+      [
+        { at: 0, f1: 720, f2: 1180, g: 0.09 },
+        { at: 0.14, f1: 1100, f2: 680, g: 0.095 },
+        { at: 0.28, f1: 740, f2: 1220, g: 0.09 },
+        { at: 0.42, f1: 1050, f2: 520, g: 0.08 },
+      ].forEach(({ at, f1, f2, g }) => {
+        playNoise(ctx, { duration: 0.12, filterFreq: f1, endFreq: f2, q: 1.1, gain: g, start: at });
+      });
+      // soft paper-dust sweep at the end
+      playNoise(ctx, { duration: 0.14, filterType: "highpass", filterFreq: 2100, endFreq: 3200, q: 0.8, gain: 0.035, start: 0.52 });
       break;
     case "restore":
       [523.25, 659.25, 783.99, 987.77, 1318.5].forEach((freq, i) => {

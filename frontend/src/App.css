@@ -82,7 +82,7 @@ td:focus-within { background: #fff6c2; }
 .tools { display: flex; gap: 10px; align-items: center; }
 button[aria-pressed="true"] { background: #ffd9df; }
 .erasing-mode, .erasing-mode * {
-  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32'%3E%3Cpath d='M4 21 19 6l9 9-13 13H10z' fill='%23f28b9b' stroke='%231d2b53' stroke-width='2'/%3E%3C/svg%3E") 7 25, pointer;
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cg transform='rotate(-45 16 16)'%3E%3Crect x='4' y='9' width='24' height='14' rx='3' fill='%23f28b9b' stroke='%231d2b53' stroke-width='2'/%3E%3Cpath d='M18 9h7a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-7z' fill='%236ba4d9' stroke='%231d2b53' stroke-width='2'/%3E%3Cpath d='M7 12h9' stroke='%23ffd8df' stroke-width='2' stroke-linecap='round'/%3E%3C/g%3E%3C/svg%3E") 6 24, pointer;
 }
 .erasing-mode tr.filled:hover, .erasing-mode tr.filled:focus { background: #f8b4b4; }
 
@@ -1260,3 +1260,25 @@ tr.restoring td:last-child::after {
   .meaning-main { flex-direction: column; gap: 4px; }
   .quiz-card-actions button:not(.cover) { flex-basis: 100%; }
 }
+
+/* ==== Simple front cover ==== */
+.cover {
+  --cover: color-mix(in srgb, var(--accent) 50%, #171210);
+  --cream: #f8ecd0;
+  background: var(--cover);
+}
+.cover-spine { background: rgba(0,0,0,.3); }
+.cover-spine span { display: none; }
+.cover-frame {
+  border: 1px solid rgba(248,236,208,.45);
+  box-shadow: none;
+}
+.cover button.open-book,
+.cover-edition, .cover-subtitle, .cover-prompt { color: var(--cream); }
+.cover button.open-book:focus-visible { outline: 2px solid var(--cream); outline-offset: -28px; }
+.cover .title {
+  margin: 0; background: transparent; color: var(--cream); text-shadow: none;
+  font-size: clamp(34px, min(8vh, 10vw), 72px);
+}
+.cover-rule { height: 1px; background: rgba(248,236,208,.5); }
+.cover-exlibris { border: 0; box-shadow: none; }

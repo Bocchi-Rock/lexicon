@@ -183,6 +183,25 @@ Single-word definitions work out of the box without any API key. To enable phras
 
 ---
 
+## Production Hosting (Wispbyte)
+
+To host Lexicon as a single **Flask** app serving the built React frontend:
+
+1. **Build the frontend locally:**
+   ```bash
+   cd frontend
+   npm install
+   npm run build
+   ```
+   This outputs the static production bundle to `frontend/dist/`.
+
+2. **Serve `dist/` from `backend/app.py`:**
+   Configure Flask with `static_folder="dist"`, a catch-all route serving `index.html` for non-`/api/*` paths, and bind to `0.0.0.0` using the `PORT` / `SERVER_PORT` environment variable (with `debug=False`).
+
+3. **Upload to Wispbyte:**
+   Place `app.py`, `requirements.txt`, `dist/`, and optional `.env` / `words.json` in the server root, install `requirements.txt`, and start with `python app.py` (or `gunicorn -w 1 --threads 4 -b 0.0.0.0:$PORT app:app`).
+
+---
 
 ## Running Tests
 

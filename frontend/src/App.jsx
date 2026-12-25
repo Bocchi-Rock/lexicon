@@ -692,7 +692,9 @@ export default function App() {
     setEditingWord("");
     setQuizSession(null);
     stopSpeaking();
-    setErasing(!erasing);
+    const next = !erasing;
+    if (next) playSfx("eraserPick");
+    setErasing(next);
   }
 
   function startQuizDeck(scope = "auto", customWords = null) {

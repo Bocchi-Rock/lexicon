@@ -5,26 +5,27 @@
 ## Features
 
 - **Instant word & phrase lookup**:
-  - Single words—and expressions with leading articles/particles like `the Plague` or `a decree`—are checked against your saved words and the [Free Dictionary API](https://dictionaryapi.dev/) first (fetching IPA phonetics, audio pronunciation, and all definitions) before ever calling AI.
+  - Single words—and expressions with leading articles/particles like `the Plague` or `a decree`—are checked against your saved words and the [Free Dictionary API](https://dictionaryapi.dev/) first (fetching IPA phonetics, audio pronunciation, example sentences, synonyms, antonyms, and all definitions) before ever calling AI.
   - Multi-word phrases (up to 120 characters) are explained via OpenAI.
   - **Sentence context (`**word**`)**: Enter a full sentence with a word or phrase wrapped in `**...**` (e.g., `Doubts began to **plague** her mind.`) to have OpenAI explain what that word means and how it works in that sentence.
   - Duplicate lookups are matched case-insensitively and jump straight to the saved word's page.
 - **Tactile notebook UI & SFX**:
-  - Hardcover front cover with ribbed spine, gold-trimmed bookplate, live word count, and 3D opening animation (`Shift + Click` for instant open).
+  - Theme-matched hardcover front cover with ribbed spine, highlighter-styled title, Ex Libris bookplate, Word of the Day preview, and 3D opening animation (`Shift + Click` for instant open).
   - 3D page-turn flips, rapid multi-page riffle when jumping to the first/last page, and 7 selectable color themes (`classic`, `kraft`, `chalkboard`, `midnight`, `wisteria`, `tide`, `sage`) saved in a cookie.
-  - Procedural **Web Audio SFX** (cover open, paper page flips, rapid riffle, eraser brush, magical restore chime, mastered star ping, and scroll toast) with a toolbar mute/unmute toggle (`🔊` / `🔇`, saved in the `sfx` cookie).
+  - Procedural **Web Audio SFX** (cover open, paper page flips, rapid riffle, eraser brush, nuclear radiation hold-to-jump charge, magical restore chime, mastered star ping, and scroll toast) with a toolbar mute/unmute toggle (`🔊` / `🔇`, saved in the `sfx` cookie).
   - Scroll-style pop-up toast notifications and reduced-motion accessibility support (toning down motion while keeping the notebook feel).
 - **Smart page navigation**:
   - Automatically opens to your last written page on launch.
   - Deep-link to any page with `?page=n` (e.g., `http://localhost:5173/?page=2`), skipping the cover and syncing `?page=` as you turn pages.
   - Hold **Previous page** or **Next page** (for `0.5s`+) to charge up with inward-attracted particles and riffle straight to the first or last page.
   - Click `Page X of Y` to jump to a specific page, or use keyboard shortcuts (`ArrowLeft` / `ArrowRight`, `Home` / `End`, `?`, and `Escape`).
-- **Study & editing tools**:
+- **Study, tags, spaced repetition & editing tools**:
   - **Pronounce (`🔊`)**: Plays the dictionary audio clip if available, falling back to browser text-to-speech (`speechSynthesis`).
-  - **Cycle definitions (`1/N ↻`)**: Switch between multiple dictionary meanings with an erase-and-rewrite animation.
-  - **Inline edit (`✎`)**: Customize any meaning and add personal notes or example sentences.
-  - **Mastery tracking (`☆` / `★`)**: Mark words as *Learning* or *Mastered* and filter with the status pills or search bar (searches words, meanings, and notes).
-  - **Quiz mode**: Hide meanings behind tap-to-reveal cards with `Reveal all` / `Hide all` and quick `Got it ✓` / `Still learning` actions.
+  - **Cycle definitions (`1/N ↻`)**: Switch between multiple dictionary meanings (updating example sentences, synonyms, and antonyms) with an erase-and-rewrite animation.
+  - **Inline edit (`✎`)**: Customize any meaning, add personal notes/example sentences, and assign comma-separated **tags** (`#literary`, `#work`).
+  - **Mastery, Due & Tag filters**: Mark words as *Learning* or *Mastered* (`☆` / `★`), filter by `All`, `Learning`, `Mastered`, `Due`, or `#tag`, and search across words, meanings, examples, synonyms, tags, and notes.
+  - **Random Review (`🎲`) & Word of the Day**: Jump directly to a random due/learning word for quick review, or preview the daily pick on the front cover.
+  - **Quiz mode & Spaced Repetition**: Focused flashcard study session (`Due`, `Learning`, or `All` decks) with keyboard shortcuts (`Space`/`Enter` to reveal, `1`/`2` or `ArrowLeft`/`ArrowRight` to grade), live score & streak progress bar, end-of-round summary with *Review missed*, and spaced-repetition scheduling (`1d → 3d → 7d → 14d → 30d`).
   - **Eraser & Undo**: Rub out single words or clear all pages, with an **Undo** button in the scroll toast to restore deleted entries.
 - **Import, Export & Print / PDF**:
   - Download your collection as **JSON** (`lexicon.json`) or **CSV** (`lexicon.csv`), import JSON backups (merging new entries), or print / save a formatted A4 PDF via the `⋯` menu.

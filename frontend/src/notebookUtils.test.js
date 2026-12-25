@@ -10,6 +10,13 @@ import {
   getDefinitionState,
   toCsv,
   parseImportedJson,
+  isDueForReview,
+  computeNextReview,
+  parseTagsInput,
+  collectAllTags,
+  pickWordOfTheDay,
+  pickRandomReviewEntry,
+  buildQuizDeck,
 } from "./notebookUtils.js";
 
 test("parsePageParam handles missing, quoted, unquoted, and invalid values", () => {
@@ -123,7 +130,7 @@ test("toCsv and parseImportedJson round-trip safely", () => {
   const csv = toCsv([
     { word: "awe", part_of_speech: "noun", meaning: 'A "great" feeling, yes', mastered: true },
   ]);
-  assert.match(csv, /^word,part_of_speech,phonetic,meaning,note,mastered/);
+  assert.match(csv, /^word,part_of_speech,phonetic,meaning,example,synonyms,antonyms,tags,note,mastered/);
   assert.match(csv, /"A ""great"" feeling, yes"/);
 
   const imported = parseImportedJson(JSON.stringify([{ word: "awe", meaning: "Wonder" }]));
@@ -143,4 +150,50 @@ test("findSavedMatch catches leading articles like 'the Plague' and defers **wor
   assert.equal(findSavedMatch(entries, "**plague**"), 0);
   assert.equal(findSavedMatch(entries, "The **plague** spread quickly."), -1);
   assert.equal(findSavedMatch(entries, "The **decree** stopped the **plague**."), -1);
+});
+
+test("spaced repetition helpers compute intervals and due status", () => {
+  const entry = { word: "vivid", mastered: false, streak: 0 };
+  assert.equal(isDueForReview(entry, "2026-12-25"), true);
+
+  const firstPass = computeNextReview(entry, true, "2026-12-25");
+  assert.equal(firstPass.streak, 1);
+  assert.equal(firstPass.next_review, "2026-12-26");
+  assert.equal(isDueForReview(firstPass, "2026-12-25"), false);
+  assert.equal(isDueForReview(firstPass, "2026-12-26"), true);
+
+  const secondPass = computeNextReview(firstPass, true, "2026-12-26");
+  assert.equal(secondPass.streak, 2);
+  assert.equal(secondPass.mastered, true);
+  assert.equal(secondPass.next_review, "2026-12-29");
+
+  const missed = computeNextReview(secondPass, false, "2026-12-29");
+  assert.equal(missed.streak, 0);
+  assert.equal(missed.mastered, false);
+  assert.equal(missed.next_review, "2026-12-29");
+});
+
+test("tag helpers, filtering, Word of the Day, and random review work", () => {
+  assert.deepEqual(parseTagsInput(" literary, Work, literary , "), ["literary", "Work"]);
+  const entries = [
+    { word: "vivid", meaning: "Bright", tags: ["literary"], synonyms: ["lively"], mastered: false },
+    { word: "decree", meaning: "Law", tags: ["formal"], mastered: true, next_review: "2026-12-30" },
+  ];
+  assert.deepEqual(collectAllTags(entries), ["formal", "literary"]);
+  assert.deepEqual(filterEntries(entries, "", "all", "literary").map((e) => e.word), ["vivid"]);
+  assert.deepEqual(filterEntries(entries, "lively", "all").map((e) => e.word), ["vivid"]);
+  assert.deepEqual(filterEntries(entries, "", "due", "", "2026-12-25").map((e) => e.word), ["vivid"]);
+
+  const wotd = pickWordOfTheDay(entries, "2026-12-25");
+  assert.equal(wotd.word, "vivid");
+  const rand = pickRandomReviewEntry(entries, "", "2026-12-25", () => 0);
+  assert.equal(rand.word, "vivid");
+
+  const deck = buildQuizDeck(entries, "auto", 10, "2026-12-25", () => 0.5);
+  assert.equal(deck.scope, "due");
+  assert.deepEqual(deck.words, ["vivid"]);
+
+  const allDeck = buildQuizDeck(entries, "all", 10, "2026-12-25", () => 0.5);
+  assert.equal(allDeck.scope, "all");
+  assert.equal(allDeck.words.length, 2);
 });

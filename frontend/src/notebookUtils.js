@@ -107,17 +107,178 @@ export function findSavedMatch(entries, rawInput) {
   return -1;
 }
 
+export function todayIso(date = new Date()) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+export function addDaysIso(isoDate, days) {
+  const [y, m, d] = isoDate.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  return dt.toISOString().slice(0, 10);
+}
+
 /**
- * Filter saved entries by search query (word, meaning, note) and mastery status.
+ * Determine whether an entry is due for spaced-repetition review.
  */
-export function filterEntries(entries, search, statusFilter = "all") {
+export function isDueForReview(entry, today = todayIso()) {
+  if (!entry) return false;
+  if (!entry.next_review) return !entry.mastered;
+  return entry.next_review <= today;
+}
+
+const SRS_INTERVALS = [1, 3, 7, 14, 30];
+
+/**
+ * Compute updated spaced-repetition & mastery fields after a quiz answer.
+ */
+export function computeNextReview(entry, remembered, today = todayIso()) {
+  if (!remembered) {
+    return {
+      mastered: false,
+      streak: 0,
+      last_reviewed: today,
+      next_review: today,
+    };
+  }
+  const prevStreak = Number.isInteger(entry?.streak) ? entry.streak : 0;
+  const nextStreak = prevStreak + 1;
+  const days = SRS_INTERVALS[Math.min(nextStreak - 1, SRS_INTERVALS.length - 1)];
+  return {
+    mastered: nextStreak >= 2 ? true : Boolean(entry?.mastered),
+    streak: nextStreak,
+    last_reviewed: today,
+    next_review: addDaysIso(today, days),
+  };
+}
+
+/**
+ * Parse a comma-separated tag input string into a clean, deduplicated array.
+ */
+export function parseTagsInput(raw) {
+  const seen = new Set();
+  const out = [];
+  for (const part of String(raw || "").split(",")) {
+    const clean = part.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(clean);
+      if (out.length >= 8) break;
+    }
+  }
+  return out;
+}
+
+/**
+ * Collect sorted unique tags across all notebook entries.
+ */
+export function collectAllTags(entries) {
+  const map = new Map();
+  for (const entry of entries || []) {
+    for (const tag of entry.tags || []) {
+      const clean = String(tag || "").trim();
+      if (clean && !map.has(clean.toLowerCase())) {
+        map.set(clean.toLowerCase(), clean);
+      }
+    }
+  }
+  return [...map.values()].sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * Deterministically pick a Word of the Day for `today`.
+ */
+export function pickWordOfTheDay(entries, today = todayIso()) {
+  if (!entries || !entries.length) return null;
+  const pool = entries.filter((e) => !e.mastered);
+  const source = pool.length ? pool : entries;
+  let hash = 0;
+  for (let i = 0; i < today.length; i++) {
+    hash = (hash * 31 + today.charCodeAt(i)) >>> 0;
+  }
+  return source[hash % source.length];
+}
+
+/**
+ * Pick a random entry for quick review, prioritizing due/learning words.
+ */
+export function pickRandomReviewEntry(entries, excludeWord = "", today = todayIso(), rand = Math.random) {
+  if (!entries || !entries.length) return null;
+  const notCurrent = entries.filter((e) => e.word.toLowerCase() !== excludeWord.toLowerCase());
+  const candidates = notCurrent.length ? notCurrent : entries;
+  const duePool = candidates.filter((e) => isDueForReview(e, today));
+  const pool = duePool.length ? duePool : candidates;
+  const idx = Math.floor(rand() * pool.length);
+  return pool[Math.min(idx, pool.length - 1)];
+}
+
+/**
+ * Build a shuffled flashcard quiz deck for a focused study session.
+ * scope: "auto" | "due" | "learning" | "all"
+ */
+export function buildQuizDeck(entries, scope = "auto", limit = 12, today = todayIso(), rand = Math.random) {
+  if (!entries || !entries.length) return { scope: "all", words: [] };
+
+  let resolvedScope = scope;
+  let pool = entries;
+
+  if (scope === "due" || scope === "auto") {
+    const due = entries.filter((e) => isDueForReview(e, today));
+    if (due.length > 0) {
+      resolvedScope = "due";
+      pool = due;
+    } else if (scope === "due") {
+      return { scope: "due", words: [] };
+    } else {
+      const learning = entries.filter((e) => !e.mastered);
+      resolvedScope = learning.length ? "learning" : "all";
+      pool = learning.length ? learning : entries;
+    }
+  } else if (scope === "learning") {
+    pool = entries.filter((e) => !e.mastered);
+  }
+
+  const copy = [...pool];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return {
+    scope: resolvedScope,
+    words: copy.slice(0, Math.max(1, limit)).map((e) => e.word),
+  };
+}
+
+/**
+ * Filter saved entries by search query (word, meaning, note, tags, synonyms, example),
+ * mastery/due status, and selected tag.
+ */
+export function filterEntries(entries, search, statusFilter = "all", tagFilter = "", today = todayIso()) {
   const query = (search || "").trim().toLowerCase();
+  const tagNeedle = (tagFilter || "").trim().toLowerCase();
   return entries.filter((entry) => {
     if (statusFilter === "learning" && entry.mastered) return false;
     if (statusFilter === "mastered" && !entry.mastered) return false;
+    if (statusFilter === "due" && !isDueForReview(entry, today)) return false;
+    if (tagNeedle) {
+      const hasTag = (entry.tags || []).some((t) => String(t).toLowerCase() === tagNeedle);
+      if (!hasTag) return false;
+    }
     if (!query) return true;
-    const haystack = `${entry.word} ${entry.meaning} ${entry.note || ""}`.toLowerCase();
-    return haystack.includes(query);
+    const extras = [
+      entry.word,
+      entry.meaning,
+      entry.note || "",
+      entry.example || "",
+      ...(entry.tags || []),
+      ...(entry.synonyms || []),
+      ...(entry.antonyms || []),
+    ];
+    return extras.join(" ").toLowerCase().includes(query);
   });
 }
 
@@ -156,12 +317,16 @@ function csvCell(value) {
  * Serialize notebook entries to CSV text.
  */
 export function toCsv(entries) {
-  const header = ["word", "part_of_speech", "phonetic", "meaning", "note", "mastered"];
+  const header = ["word", "part_of_speech", "phonetic", "meaning", "example", "synonyms", "antonyms", "tags", "note", "mastered"];
   const rows = entries.map((e) => [
     e.word,
     e.part_of_speech,
     e.phonetic || "",
     e.meaning,
+    e.example || "",
+    (e.synonyms || []).join("; "),
+    (e.antonyms || []).join("; "),
+    (e.tags || []).join("; "),
     e.note || "",
     e.mastered ? "yes" : "no",
   ]);

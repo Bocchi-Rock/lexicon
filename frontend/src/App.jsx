@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { getCookies, setCookie, loadWords, removeWord } from "./cookies.js";
 import { playFx } from "./themeFx.js";
 import { POLICIES, POLICY_META } from "./legal.js";
-import { isSfxEnabled, setSfxEnabled, playSfx } from "./sfx.js";
+import { isSfxEnabled, setSfxEnabled, playSfx, stopChargeSfx } from "./sfx.js";
 import brandIcon from "./assets/icon.png";
 import {
   PER_PAGE,
@@ -14,6 +14,13 @@ import {
   getDefinitionState,
   toCsv,
   parseImportedJson,
+  isDueForReview,
+  computeNextReview,
+  parseTagsInput,
+  collectAllTags,
+  pickWordOfTheDay,
+  pickRandomReviewEntry,
+  buildQuizDeck,
 } from "./notebookUtils.js";
 
 // theme name: colour of its round button
@@ -136,6 +143,7 @@ export default function App() {
   const [entries, setEntries] = useState([]);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [tagFilter, setTagFilter] = useState("");
   const [theme, setTheme] = useState(() => {
     const saved = getCookies().theme;
     return THEMES[saved] ? saved : "classic";
@@ -158,8 +166,9 @@ export default function App() {
     parsePageParam(window.location.search).status !== "none" ? "open" : "closed"
   ); // closed, opening or open
   const [erasing, setErasing] = useState(false); // is the eraser picked up?
-  const [quizMode, setQuizMode] = useState(false);
-  const [revealed, setRevealed] = useState([]);
+  const [quizSession, setQuizSession] = useState(null);
+  const [spotlightWord, setSpotlightWord] = useState("");
+  const spotlightTimer = useRef(null);
   const [fading, setFading] = useState([]);     // words being rubbed out
   const [restoring, setRestoring] = useState([]); // words magically restored
   const [magicBurst, setMagicBurst] = useState(false); // easter egg shimmer
@@ -173,6 +182,7 @@ export default function App() {
   const [editingWord, setEditingWord] = useState("");
   const [editMeaning, setEditMeaning] = useState("");
   const [editNote, setEditNote] = useState("");
+  const [editTags, setEditTags] = useState("");
   const inputRef = useRef(null);
   const fileInputRef = useRef(null);
   const audioRef = useRef(null);
@@ -258,10 +268,10 @@ export default function App() {
     setPolicy(name);
   }
 
-  // While searching or filtering by status, only matching words are shown
+  // While searching or filtering by status/tag, only matching words are shown
   const query = search.trim().toLowerCase();
-  const isFiltering = Boolean(query || statusFilter !== "all");
-  const shown = filterEntries(entries, search, statusFilter);
+  const isFiltering = Boolean(query || statusFilter !== "all" || tagFilter);
+  const shown = filterEntries(entries, search, statusFilter, tagFilter);
   const lastPage = isFiltering
     ? Math.max(0, Math.ceil(shown.length / PER_PAGE) - 1)
     : Math.floor(entries.length / PER_PAGE); // a full page adds an empty one
@@ -313,6 +323,7 @@ export default function App() {
         setEditingWord("");
         setMenuOpen(false);
         setJumping(false);
+        setQuizSession(null);
         dismissToast();
         stopSpeaking();
         closePolicy();
@@ -334,6 +345,24 @@ export default function App() {
       }
 
       if (cover !== "open" || policy || editingWord || jumping || typing) return;
+
+      if (quizSession) {
+        const currentWord = quizSession.words[quizSession.index];
+        const currentEntry = currentWord
+          ? entries.find((e) => e.word.toLowerCase() === currentWord.toLowerCase())
+          : null;
+        if (currentEntry && (event.key === " " || event.key === "Enter") && !quizSession.flipped) {
+          event.preventDefault();
+          setQuizSession((prev) => (prev ? { ...prev, flipped: true } : prev));
+        } else if (currentEntry && quizSession.flipped && (event.key === "1" || event.key === "ArrowLeft")) {
+          event.preventDefault();
+          answerQuizCard(currentEntry, false);
+        } else if (currentEntry && quizSession.flipped && (event.key === "2" || event.key === "ArrowRight")) {
+          event.preventDefault();
+          answerQuizCard(currentEntry, true);
+        }
+        return;
+      }
 
       if (event.key === "?") {
         event.preventDefault();
@@ -357,7 +386,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [cover, policy, editingWord, jumping, page, lastPage]);
+  }, [cover, policy, editingWord, jumping, page, lastPage, quizSession, entries]);
 
   function openBook(event) {
     playSfx("coverOpen");
@@ -391,6 +420,7 @@ export default function App() {
     clearTimeout(titleClicksRef.current.timer);
     clearTimeout(navHoldRef.current.delayTimer);
     clearTimeout(navHoldRef.current.fireTimer);
+    clearTimeout(spotlightTimer.current);
     stopSpeaking();
   }, []);
 
@@ -446,16 +476,17 @@ export default function App() {
     animation.onfinish = () => copy.remove();
   }
 
-  // High-speed riffle of multiple pages when jumping to First or Last page
-  function rapidFlip(forward) {
+  // High-speed riffle of multiple pages proportional to distance
+  function rapidFlip(forward, pageCount = 6) {
     const sheet = sheetRef.current;
     if (!sheet) return;
     sheet.parentNode.querySelectorAll(".ghost").forEach((old) => old.remove());
 
     const isReduced = reduced();
-    const count = isReduced ? 3 : 6;
-    const stepMs = isReduced ? 55 : 38;
-    const duration = isReduced ? 170 : 210;
+    const maxPages = isReduced ? 4 : 8;
+    const count = Math.min(Math.max(2, pageCount), maxPages);
+    const stepMs = isReduced ? 55 : Math.max(32, Math.round(190 / count));
+    const duration = isReduced ? 180 : 220;
     const endPose = isReduced ? gentleLifted : { transform: "rotateY(-118deg)", opacity: 0 };
     const startPose = isReduced ? gentleLifted : { transform: "rotateY(-118deg)", opacity: 0.2 };
 
@@ -484,12 +515,20 @@ export default function App() {
       if (updateUrl) syncUrlPage(next);
       return;
     }
+    const distance = Math.abs(next - page);
+    const useRapid = rapid || distance > 1;
     stopSpeaking();
-    playSfx(rapid ? "rapidTurn" : "pageTurn");
-    if (rapid) rapidFlip(next > page);
+    playSfx(useRapid ? "rapidTurn" : "pageTurn");
+    if (useRapid) rapidFlip(next > page, distance);
     else flip(next > page);
     setPage(next);
     if (updateUrl) syncUrlPage(next);
+  }
+
+  function spotlightEntry(word) {
+    clearTimeout(spotlightTimer.current);
+    setSpotlightWord(word);
+    spotlightTimer.current = setTimeout(() => setSpotlightWord(""), 2200);
   }
 
   async function lookUp(event) {
@@ -542,14 +581,17 @@ export default function App() {
       return triggerMagic(`✦ Colophon: ${entries.length} words · ${mastered} mastered · ${totalPages} page${totalPages === 1 ? "" : "s"}.`);
     }
 
-    // Already saved (including normalized matches like "the Plague" -> "plague")? Just turn to its page
+    // Already saved (including normalized matches like "the Plague" -> "plague")? Turn to its page & highlight
     let index = findSavedMatch(entries, word);
     if (index >= 0) {
+      const matchedWord = entries[index].word;
       setInput("");
-      if (entries[index].word.toLowerCase() !== word.toLowerCase()) {
-        showToast(`Already saved as "${entries[index].word}".`);
+      if (matchedWord.toLowerCase() !== word.toLowerCase()) {
+        showToast(`Already saved as "${matchedWord}".`);
       }
-      return turnTo(Math.floor(index / PER_PAGE));
+      turnTo(Math.floor(index / PER_PAGE));
+      spotlightEntry(matchedWord);
+      return;
     }
     setBusy(true);
     try {
@@ -565,10 +607,14 @@ export default function App() {
       setInput("");
       if (words.length > entries.length) playSfx("lookup");
       turnTo(wordPage);
+      if (words.length === entries.length) {
+        spotlightEntry(data.word);
+        if (data.word.toLowerCase() !== word.toLowerCase()) {
+          showToast(`Found "${data.word}" in your notebook.`);
+        }
+      }
       if (Array.isArray(data.added_words) && data.added_words.length > 1) {
         showToast(`Explained ${data.added_words.length} highlighted words in context.`);
-      } else if (words.length === entries.length && data.word.toLowerCase() !== word.toLowerCase()) {
-        showToast(`Found "${data.word}" in your notebook.`);
       }
 
       // If that word filled the page, give time to read it, then turn
@@ -644,21 +690,89 @@ export default function App() {
     dismissToast();
     setUndoData(null);
     setEditingWord("");
-    setQuizMode(false);
+    setQuizSession(null);
     stopSpeaking();
     setErasing(!erasing);
   }
 
-  function toggleQuizMode() {
+  function startQuizDeck(scope = "auto", customWords = null) {
     clearTimeout(timer.current);
-    const next = !quizMode;
     setErasing(false);
     setEditingWord("");
-    setRevealed([]);
-    setQuizMode(next);
     setUndoData(null);
-    if (next) showToast("Quiz mode: tap a card to reveal its meaning.");
-    else dismissToast();
+    dismissToast();
+    if (customWords && customWords.length) {
+      setQuizSession({
+        scope: "missed",
+        words: customWords,
+        index: 0,
+        flipped: false,
+        correct: 0,
+        missed: [],
+        streak: 0,
+        bestStreak: 0,
+      });
+      return;
+    }
+    const deck = buildQuizDeck(entries, scope, 12);
+    if (!deck.words.length) {
+      showToast(scope === "due" ? "No words due right now — try Learning or All!" : "Add a word first to start a quiz!");
+      return;
+    }
+    setQuizSession({
+      scope: deck.scope,
+      words: deck.words,
+      index: 0,
+      flipped: false,
+      correct: 0,
+      missed: [],
+      streak: 0,
+      bestStreak: 0,
+    });
+  }
+
+  function toggleQuizMode() {
+    if (quizSession) {
+      setQuizSession(null);
+      return;
+    }
+    startQuizDeck("auto");
+  }
+
+  async function answerQuizCard(entry, remembered) {
+    const srs = computeNextReview(entry, remembered);
+    const res = await patchEntry(entry.word, srs);
+    if (!res) return;
+    playSfx(remembered ? "starOn" : "starOff");
+    setQuizSession((prev) => {
+      if (!prev) return null;
+      const nextStreak = remembered ? prev.streak + 1 : 0;
+      return {
+        ...prev,
+        index: prev.index + 1,
+        flipped: false,
+        correct: prev.correct + (remembered ? 1 : 0),
+        missed: remembered ? prev.missed : [...prev.missed, entry.word],
+        streak: nextStreak,
+        bestStreak: Math.max(prev.bestStreak, nextStreak),
+      };
+    });
+  }
+
+  function surpriseReview() {
+    if (!entries.length) {
+      return showToast("Add a word first to start reviewing!");
+    }
+    const pick = pickRandomReviewEntry(entries, spotlightWord);
+    if (!pick) return;
+    setSearch("");
+    setStatusFilter("all");
+    setTagFilter("");
+    const idx = entries.findIndex((e) => e.word.toLowerCase() === pick.word.toLowerCase());
+    if (idx >= 0) turnTo(Math.floor(idx / PER_PAGE));
+    spotlightEntry(pick.word);
+    playSfx("lookup");
+    showToast(`🎲 Random review: "${pick.word}"`, { silent: true });
   }
 
   function stopSpeaking() {
@@ -707,7 +821,13 @@ export default function App() {
     setRewritingMeaning("");
     const result = await patchEntry(
       entry.word,
-      { part_of_speech: next.part_of_speech, meaning: next.meaning },
+      {
+        part_of_speech: next.part_of_speech,
+        meaning: next.meaning,
+        example: next.example || "",
+        synonyms: next.synonyms || [],
+        antonyms: next.antonyms || [],
+      },
       { minDurationMs: reduced() ? 280 : 420 }
     );
     setErasingMeaning("");
@@ -725,6 +845,7 @@ export default function App() {
     setEditingWord(entry.word);
     setEditMeaning(entry.meaning);
     setEditNote(entry.note || "");
+    setEditTags((entry.tags || []).join(", "));
   }
 
   async function saveEdit(event) {
@@ -737,6 +858,7 @@ export default function App() {
     const result = await patchEntry(editingWord, {
       meaning: trimmed,
       note: editNote.trim(),
+      tags: parseTagsInput(editTags),
     });
     if (result) setEditingWord("");
   }
@@ -879,6 +1001,7 @@ export default function App() {
     const hold = navHoldRef.current;
     clearTimeout(hold.delayTimer);
     clearTimeout(hold.fireTimer);
+    stopChargeSfx();
     setChargingNav("");
   }
 
@@ -915,11 +1038,35 @@ export default function App() {
   }
 
   const rows = shown.slice(page * PER_PAGE, (page + 1) * PER_PAGE);
-  const showInput = !isFiltering && page === lastPage && !quizMode;
+  const showInput = !isFiltering && page === lastPage && !quizSession;
   const blanks = Math.max(0, PER_PAGE - rows.length - (showInput ? 1 : 0));
   const masteredCount = entries.filter((e) => e.mastered).length;
   const learningCount = entries.length - masteredCount;
-  const allRowWordsRevealed = rows.length > 0 && rows.every((r) => revealed.includes(r.word));
+  const dueCount = entries.filter((e) => isDueForReview(e)).length;
+  const allTags = collectAllTags(entries);
+  const wordOfTheDay = pickWordOfTheDay(entries);
+
+  function renderThemeSwitcher(extraClass = "") {
+    return (
+      <div className={`themes ${extraClass} ${themeOpen ? "open" : ""}`}>
+        <div className="swatches">
+          {Object.entries(THEMES).map(([name, color]) => (
+            <button
+              key={name}
+              style={{ background: color }}
+              aria-label={`${name} theme`}
+              aria-pressed={theme === name}
+              title={name}
+              onClick={(event) => changeTheme(name, event)}
+            />
+          ))}
+        </div>
+        <button className="theme-tab" onClick={() => setThemeOpen(!themeOpen)} aria-expanded={themeOpen} aria-label="Change theme">
+          <span style={{ background: THEMES[theme] }} />
+        </button>
+      </div>
+    );
+  }
 
   return (
     <>
@@ -931,6 +1078,7 @@ export default function App() {
             <span />
             <span />
           </div>
+          <div className="cover-hinge" aria-hidden="true" />
           <div className="cover-frame" aria-hidden="true" />
           <div className="cover-ribbon" aria-hidden="true" />
           <button
@@ -940,17 +1088,29 @@ export default function App() {
             title="Click to open (Shift + Click for instant open)"
             autoFocus
           >
-            <div className="cover-plate">
-              <img src={brandIcon} alt="" className="cover-logo" />
+            <div className="cover-foil">
+              <span className="cover-edition">Volume I</span>
               <span className="title">Lexicon</span>
-              <span className="cover-subtitle">Personal Vocabulary &amp; Phrase Notebook</span>
               <span className="cover-rule" aria-hidden="true" />
-              <span className="cover-count">
+              <span className="cover-subtitle">A Personal Vocabulary Notebook</span>
+            </div>
+
+            <div className="cover-exlibris">
+              <span className="exlibris-label">Ex Libris</span>
+              <span className="cover-summary-line">
                 {busy
                   ? "Opening archive…"
-                  : `${entries.length} ${entries.length === 1 ? "word" : "words"} collected`}
+                  : `${entries.length} ${entries.length === 1 ? "word" : "words"}${masteredCount ? ` · ${masteredCount} mastered` : ""}${dueCount ? ` · ${dueCount} due` : ""}`}
               </span>
+              {!busy && wordOfTheDay && (
+                <div className="cover-wotd">
+                  <span className="wotd-tag">Word of the Day</span>
+                  <strong className="wotd-word">{wordOfTheDay.word}</strong>
+                  <span className="wotd-meaning">{wordOfTheDay.meaning}</span>
+                </div>
+              )}
             </div>
+
             <span className="cover-prompt">Click to open</span>
           </button>
         </div>
@@ -1014,289 +1174,470 @@ export default function App() {
             <img src={brandIcon} alt="" className="brand-logo" />
             <span>Lexicon</span>
           </h1>
-          <div className="tools">
-            {quizMode && rows.length > 0 && (
+          {renderThemeSwitcher("themes-mobile")}
+          <div className="tools" role="toolbar" aria-label="Notebook tools">
+            <div className="tool-group">
               <button
                 type="button"
-                className="mini-btn quiz-reveal-all"
-                onClick={() => setRevealed(allRowWordsRevealed ? [] : rows.map((r) => r.word))}
+                className="tool-btn"
+                onClick={surpriseReview}
+                disabled={!entries.length || Boolean(quizSession)}
+                title="Random word review (prefers due & learning words)"
+                aria-label="Random word review"
               >
-                {allRowWordsRevealed ? "Hide all" : "Reveal all"}
+                <span aria-hidden="true">🎲</span>
+                <span className="tool-label">Random</span>
               </button>
-            )}
-            <button
-              type="button"
-              className="sfx-toggle"
-              onClick={toggleSfx}
-              aria-pressed={sfxOn}
-              aria-label={sfxOn ? "Mute sound effects" : "Enable sound effects"}
-              title={sfxOn ? "Sound effects on (click to mute)" : "Sound effects muted (click to enable)"}
-            >
-              {sfxOn ? "🔊" : "🔇"}
-            </button>
-            <button
-              className="quiz-toggle"
-              onClick={toggleQuizMode}
-              aria-pressed={quizMode}
-              aria-label="Quiz mode"
-              title="Quiz / Flashcard mode"
-            >
-              Quiz
-            </button>
-            <div className={`panel ${erasing ? "open" : ""}`}>
-                <button onClick={() => setErasing(false)}>Cancel</button>
-                <button onClick={() => erase()} disabled={busy || !entries.length}>Erase all</button>
-            </div>
-            <button onClick={pickUpEraser} aria-pressed={erasing} aria-label="Eraser" title="Eraser">
-              <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true">
-                <path d="M4 21 19 6l9 9-13 13H10z" fill="#f28b9b" stroke="#1d2b53" strokeWidth="2" />
-                <path d="M4 21 10 15l9 9-4 4h-5z" fill="#fff" stroke="#1d2b53" strokeWidth="2" />
-              </svg>
-            </button>
-            <div className="data-menu-wrap">
               <button
-                onClick={() => setMenuOpen(!menuOpen)}
-                aria-expanded={menuOpen}
-                aria-label="Import, export, and print"
-                title="Import, export, and print"
+                type="button"
+                className={`tool-btn ${quizSession ? "is-active" : ""}`}
+                onClick={toggleQuizMode}
+                aria-pressed={Boolean(quizSession)}
+                aria-label="Quiz mode"
+                title="Focused flashcard quiz session"
               >
-                ⋯
+                <span aria-hidden="true">✦</span>
+                <span className="tool-label">{quizSession ? "Exit Quiz" : "Quiz"}</span>
               </button>
-              {menuOpen && (
-                <div className="data-menu" role="menu">
-                  <button role="menuitem" onClick={exportJson} disabled={!entries.length}>Export JSON</button>
-                  <button role="menuitem" onClick={exportCsv} disabled={!entries.length}>Export CSV</button>
-                  <button role="menuitem" onClick={() => fileInputRef.current?.click()} disabled={busy}>Import JSON</button>
-                  <button role="menuitem" onClick={printNotebook} disabled={!entries.length}>Print</button>
-                </div>
-              )}
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".json,application/json"
-                onChange={handleImportFile}
-                hidden
-              />
+            </div>
+
+            <div className={`panel ${erasing ? "open" : ""}`}>
+              <button type="button" className="tool-btn" onClick={() => setErasing(false)}>Cancel</button>
+              <button type="button" className="tool-btn erase-all-btn" onClick={() => erase()} disabled={busy || !entries.length}>Erase all</button>
+            </div>
+
+            <div className="tool-group">
+              <button
+                type="button"
+                className="tool-btn"
+                onClick={toggleSfx}
+                aria-pressed={sfxOn}
+                aria-label={sfxOn ? "Mute sound effects" : "Enable sound effects"}
+                title={sfxOn ? "Sound effects on (click to mute)" : "Sound effects muted (click to enable)"}
+              >
+                <span aria-hidden="true">{sfxOn ? "🔊" : "🔇"}</span>
+              </button>
+              <button
+                type="button"
+                className="tool-btn"
+                onClick={pickUpEraser}
+                aria-pressed={erasing}
+                aria-label="Eraser"
+                title="Eraser"
+              >
+                <svg width="20" height="20" viewBox="0 0 32 32" aria-hidden="true">
+                  <path d="M4 21 19 6l9 9-13 13H10z" fill="#f28b9b" stroke="#1d2b53" strokeWidth="2" />
+                  <path d="M4 21 10 15l9 9-4 4h-5z" fill="#fff" stroke="#1d2b53" strokeWidth="2" />
+                </svg>
+              </button>
+              <div className="data-menu-wrap">
+                <button
+                  type="button"
+                  className="tool-btn"
+                  onClick={() => setMenuOpen(!menuOpen)}
+                  aria-expanded={menuOpen}
+                  aria-label="Import, export, and print"
+                  title="Import, export, and print"
+                >
+                  ⋯
+                </button>
+                {menuOpen && (
+                  <div className="data-menu" role="menu">
+                    <button role="menuitem" onClick={exportJson} disabled={!entries.length}>Export JSON</button>
+                    <button role="menuitem" onClick={exportCsv} disabled={!entries.length}>Export CSV</button>
+                    <button role="menuitem" onClick={() => fileInputRef.current?.click()} disabled={busy}>Import JSON</button>
+                    <button role="menuitem" onClick={printNotebook} disabled={!entries.length}>Print / Save PDF</button>
+                  </div>
+                )}
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleImportFile}
+                  hidden
+                />
+              </div>
             </div>
           </div>
         </header>
 
-        <div className="controls-bar">
-          <input
-            type="search"
-            className="search"
-            value={search}
-            onChange={(e) => { setSearch(e.target.value); turnTo(0, { updateUrl: false }); }}
-            placeholder="Search saved words or notes"
-            aria-label="Search your saved words"
-          />
-          <div className="filter-pills" role="group" aria-label="Filter by mastery status">
-            {[
-              ["all", `All (${entries.length})`],
-              ["learning", `Learning (${learningCount})`],
-              ["mastered", `Mastered (${masteredCount})`],
-            ].map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                className={`pill ${statusFilter === key ? "active" : ""}`}
-                aria-pressed={statusFilter === key}
-                onClick={() => { setStatusFilter(key); turnTo(0, { updateUrl: false }); }}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
+        {!quizSession ? (
+          <>
+            <div className="controls-bar">
+              <input
+                type="search"
+                className="search"
+                value={search}
+                onChange={(e) => { setSearch(e.target.value); turnTo(0, { updateUrl: false }); }}
+                placeholder="Search saved words, tags, or notes"
+                aria-label="Search your saved words"
+              />
+              <div className="filter-pills" role="group" aria-label="Filter by mastery status">
+                {[
+                  ["all", `All (${entries.length})`],
+                  ["learning", `Learning (${learningCount})`],
+                  ["mastered", `Mastered (${masteredCount})`],
+                  ...(dueCount > 0 ? [["due", `Due (${dueCount})`]] : []),
+                ].map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    className={`pill ${statusFilter === key ? "active" : ""}`}
+                    aria-pressed={statusFilter === key}
+                    onClick={() => { setStatusFilter(key); turnTo(0, { updateUrl: false }); }}
+                  >
+                    {label}
+                  </button>
+                ))}
+                {allTags.length > 0 && (
+                  <select
+                    className="tag-filter-select"
+                    value={tagFilter}
+                    onChange={(e) => { setTagFilter(e.target.value); turnTo(0, { updateUrl: false }); }}
+                    aria-label="Filter by tag"
+                  >
+                    <option value="">All tags</option>
+                    {allTags.map((t) => (
+                      <option key={t} value={t}>#{t}</option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            </div>
 
-        <div className="sheet">
-        <table>
-          <thead>
-            <tr><th>Word</th><th>Meaning</th></tr>
-          </thead>
-          <tbody>
-            {isFiltering && !shown.length && (
-              <tr className="empty-filter">
-                <td colSpan={2}>
-                  {query === "waldo"
-                    ? "Still hiding between pages…"
-                    : query === "easter egg" || query === "easter eggs"
-                      ? "🥚 You found one! Try triple-clicking the title, pressing ?, or typing a spell."
-                      : query === "invisible ink"
-                        ? "Look closely… nothing is written here (or is it?)."
-                        : "No saved word matches that."}
-                </td>
-              </tr>
-            )}
-            {rows.map((e) => {
-              const defState = getDefinitionState(e);
-              const isEditing = editingWord === e.word;
-              const isRevealed = !quizMode || revealed.includes(e.word);
-              return (
-                <tr
-                  key={e.word}
-                  className={`filled ${fading.includes(e.word) ? "rubbing" : ""} ${restoring.includes(e.word.toLowerCase()) ? "restoring" : ""} ${e.mastered ? "is-mastered" : ""}`}
-                  onClick={erasing ? () => erase(e.word) : undefined}
-                  onKeyDown={erasing ? (event) => event.key === "Enter" && erase(e.word) : undefined}
-                  tabIndex={erasing ? 0 : undefined}
-                >
-                  <td>
-                    <div className="word-row">
-                      <span>{e.word}</span>
-                      <span className="row-actions" aria-hidden={erasing}>
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          tabIndex={erasing ? -1 : undefined}
-                          onClick={(ev) => { ev.stopPropagation(); pronounceEntry(e); }}
-                          title={e.audio ? "Play pronunciation" : "Read word aloud"}
-                          aria-label={`Pronounce ${e.word}`}
-                        >
-                          🔊
-                        </button>
-                        <button
-                          type="button"
-                          className={`icon-btn star-btn ${e.mastered ? "mastered" : ""}`}
-                          tabIndex={erasing ? -1 : undefined}
-                          onClick={(ev) => { ev.stopPropagation(); toggleMastered(e); }}
-                          aria-pressed={!!e.mastered}
-                          title={e.mastered ? "Mastered (click to mark learning)" : "Mark as mastered"}
-                          aria-label={`Toggle mastered for ${e.word}`}
-                        >
-                          {e.mastered ? "★" : "☆"}
-                        </button>
-                      </span>
-                    </div>
-                    {e.phonetic && <small className="ipa">{e.phonetic}</small>}
-                  </td>
-                  <td>
-                    {isEditing ? (
-                      <form className="edit-form" onSubmit={saveEdit}>
-                        <input
-                          value={editMeaning}
-                          onChange={(ev) => setEditMeaning(ev.target.value)}
-                          placeholder="Meaning"
-                          aria-label="Edit meaning"
-                          autoFocus
-                        />
-                        <input
-                          value={editNote}
-                          onChange={(ev) => setEditNote(ev.target.value)}
-                          placeholder="Personal note or example sentence…"
-                          aria-label="Personal note or example sentence"
-                        />
-                        <div className="edit-actions">
-                          <button type="submit" className="mini-btn" disabled={busy}>Save</button>
-                          <button type="button" className="mini-btn" onClick={() => setEditingWord("")}>Cancel</button>
-                        </div>
-                      </form>
-                    ) : !isRevealed ? (
-                      <button
-                        type="button"
-                        className="quiz-veil"
-                        onClick={() => revealCard(e.word)}
-                      >
-                        Tap to reveal meaning
-                      </button>
-                    ) : (
-                      <div className="meaning-cell">
-                        <div className="meaning-main">
-                          <span
-                            key={`${e.meaning}-${e.part_of_speech}`}
-                            className={`meaning-text ${erasingMeaning === e.word ? "meaning-erasing" : ""} ${rewritingMeaning === e.word ? "meaning-rewriting" : ""}`}
-                          >
-                            {e.meaning} <small>({e.part_of_speech})</small>
-                          </span>
+            <div className="sheet">
+            <table>
+              <thead>
+                <tr><th>Word</th><th>Meaning</th></tr>
+              </thead>
+              <tbody>
+                {isFiltering && !shown.length && (
+                  <tr className="empty-filter">
+                    <td colSpan={2}>
+                      {query === "waldo"
+                        ? "Still hiding between pages…"
+                        : query === "easter egg" || query === "easter eggs"
+                          ? "🥚 You found one! Try triple-clicking the title, pressing ?, or typing a spell."
+                          : query === "invisible ink"
+                            ? "Look closely… nothing is written here (or is it?)."
+                            : "No saved word matches that."}
+                    </td>
+                  </tr>
+                )}
+                {rows.map((e) => {
+                  const defState = getDefinitionState(e);
+                  const isEditing = editingWord === e.word;
+                  return (
+                    <tr
+                      key={e.word}
+                      className={`filled ${fading.includes(e.word) ? "rubbing" : ""} ${restoring.includes(e.word.toLowerCase()) ? "restoring" : ""} ${spotlightWord.toLowerCase() === e.word.toLowerCase() ? "spotlight" : ""} ${e.mastered ? "is-mastered" : ""}`}
+                      onClick={erasing ? () => erase(e.word) : undefined}
+                      onKeyDown={erasing ? (event) => event.key === "Enter" && erase(e.word) : undefined}
+                      tabIndex={erasing ? 0 : undefined}
+                    >
+                      <td>
+                        <div className="word-row">
+                          <span>{e.word}</span>
                           <span className="row-actions" aria-hidden={erasing}>
-                            {defState.total > 1 && (
-                              <button
-                                type="button"
-                                className="mini-btn"
-                                tabIndex={erasing ? -1 : undefined}
-                                onClick={() => cycleDefinition(e)}
-                                disabled={busy}
-                                title="Cycle dictionary definitions"
-                              >
-                                {defState.index + 1}/{defState.total} ↻
-                              </button>
-                            )}
-                            {!quizMode && (
-                              <button
-                                type="button"
-                                className="icon-btn"
-                                tabIndex={erasing ? -1 : undefined}
-                                onClick={() => startEditing(e)}
-                                title="Edit meaning or note"
-                                aria-label={`Edit ${e.word}`}
-                              >
-                                ✎
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              tabIndex={erasing ? -1 : undefined}
+                              onClick={(ev) => { ev.stopPropagation(); pronounceEntry(e); }}
+                              title={e.audio ? "Play pronunciation" : "Read word aloud"}
+                              aria-label={`Pronounce ${e.word}`}
+                            >
+                              🔊
+                            </button>
+                            <button
+                              type="button"
+                              className={`icon-btn star-btn ${e.mastered ? "mastered" : ""}`}
+                              tabIndex={erasing ? -1 : undefined}
+                              onClick={(ev) => { ev.stopPropagation(); toggleMastered(e); }}
+                              aria-pressed={!!e.mastered}
+                              title={e.mastered ? "Mastered (click to mark learning)" : "Mark as mastered"}
+                              aria-label={`Toggle mastered for ${e.word}`}
+                            >
+                              {e.mastered ? "★" : "☆"}
+                            </button>
                           </span>
                         </div>
-                        {e.note && <div className="entry-note">Note: {e.note}</div>}
-                        {quizMode && (
-                          <div className="quiz-actions">
-                            <button
-                              type="button"
-                              className="mini-btn"
-                              onClick={() => toggleMastered(e, true)}
-                              disabled={busy || e.mastered}
-                            >
-                              Got it ✓
-                            </button>
-                            <button
-                              type="button"
-                              className="mini-btn"
-                              onClick={() => toggleMastered(e, false)}
-                              disabled={busy || !e.mastered}
-                            >
-                              Still learning
-                            </button>
+                        {e.phonetic && <small className="ipa">{e.phonetic}</small>}
+                        {Array.isArray(e.tags) && e.tags.length > 0 && (
+                          <div className="entry-tags">
+                            {e.tags.map((tag) => (
+                              <button
+                                key={tag}
+                                type="button"
+                                className={`tag-chip ${tagFilter.toLowerCase() === tag.toLowerCase() ? "active" : ""}`}
+                                onClick={(ev) => {
+                                  ev.stopPropagation();
+                                  setTagFilter((cur) => (cur.toLowerCase() === tag.toLowerCase() ? "" : tag));
+                                  turnTo(0, { updateUrl: false });
+                                }}
+                                title={`Filter by #${tag}`}
+                              >
+                                #{tag}
+                              </button>
+                            ))}
                           </div>
                         )}
+                      </td>
+                      <td>
+                        {isEditing ? (
+                          <form className="edit-form" onSubmit={saveEdit}>
+                            <input
+                              value={editMeaning}
+                              onChange={(ev) => setEditMeaning(ev.target.value)}
+                              placeholder="Meaning"
+                              aria-label="Edit meaning"
+                              autoFocus
+                            />
+                            <input
+                              value={editNote}
+                              onChange={(ev) => setEditNote(ev.target.value)}
+                              placeholder="Personal note or example sentence…"
+                              aria-label="Personal note or example sentence"
+                            />
+                            <input
+                              value={editTags}
+                              onChange={(ev) => setEditTags(ev.target.value)}
+                              placeholder="Tags (comma separated, e.g. literary, work)"
+                              aria-label="Word tags"
+                            />
+                            <div className="edit-actions">
+                              <button type="submit" className="mini-btn" disabled={busy}>Save</button>
+                              <button type="button" className="mini-btn" onClick={() => setEditingWord("")}>Cancel</button>
+                            </div>
+                          </form>
+                        ) : (
+                          <div className="meaning-cell">
+                            <div className="meaning-main">
+                              <span
+                                key={`${e.meaning}-${e.part_of_speech}`}
+                                className={`meaning-text ${erasingMeaning === e.word ? "meaning-erasing" : ""} ${rewritingMeaning === e.word ? "meaning-rewriting" : ""}`}
+                              >
+                                {e.meaning} <small>({e.part_of_speech})</small>
+                              </span>
+                              <span className="row-actions" aria-hidden={erasing}>
+                                {defState.total > 1 && (
+                                  <button
+                                    type="button"
+                                    className="mini-btn"
+                                    tabIndex={erasing ? -1 : undefined}
+                                    onClick={() => cycleDefinition(e)}
+                                    disabled={busy}
+                                    title="Cycle dictionary definitions"
+                                  >
+                                    {defState.index + 1}/{defState.total} ↻
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="icon-btn"
+                                  tabIndex={erasing ? -1 : undefined}
+                                  onClick={() => startEditing(e)}
+                                  title="Edit meaning, note, or tags"
+                                  aria-label={`Edit ${e.word}`}
+                                >
+                                  ✎
+                                </button>
+                              </span>
+                            </div>
+                            {e.example && <div className="entry-example">“{e.example}”</div>}
+                            {(e.synonyms?.length > 0 || e.antonyms?.length > 0) && (
+                              <div className="entry-relations">
+                                {e.synonyms?.length > 0 && (
+                                  <span><strong>Syn:</strong> {e.synonyms.join(", ")}</span>
+                                )}
+                                {e.antonyms?.length > 0 && (
+                                  <span><strong>Ant:</strong> {e.antonyms.join(", ")}</span>
+                                )}
+                              </div>
+                            )}
+                            {e.note && <div className="entry-note">Note: {e.note}</div>}
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+                {showInput && (
+                  <tr>
+                    <td>
+                      <input
+                        value={input}
+                        onChange={(e) => setInput(e.target.value)}
+                        onKeyDown={lookUp}
+                        ref={inputRef}
+                        enterKeyHint="search"
+                        readOnly={busy || erasing}
+                        placeholder="Type here…"
+                        title="Type a word, a phrase, or a sentence with **word** highlighted"
+                        aria-label="English word, phrase, or sentence with **word** highlighted, then press Enter"
+                      />
+                    </td>
+                    <td className="hint">
+                      {busy
+                        ? "Looking up…"
+                        : (() => {
+                            const hits = input.match(/\*\*.+?\*\*/g);
+                            if (!hits) return input && "Press Enter";
+                            return hits.length > 1
+                              ? `Press Enter · explain ${hits.length} highlighted words in sentence`
+                              : "Press Enter · explain highlighted word in sentence";
+                          })()}
+                    </td>
+                  </tr>
+                )}
+                {Array.from({ length: blanks }, (_, i) => (
+                  <tr key={`blank-${i}`}><td>&nbsp;</td><td></td></tr>
+                ))}
+              </tbody>
+            </table>
+            </div>
+          </>
+        ) : (
+          <section className="quiz-deck" aria-label="Flashcard Quiz Session">
+            <div className="quiz-deck-top">
+              <div className="quiz-scopes" role="group" aria-label="Quiz deck source">
+                {[
+                  ["due", `Due (${dueCount})`],
+                  ["learning", `Learning (${learningCount})`],
+                  ["all", `All (${entries.length})`],
+                ].map(([scopeKey, label]) => (
+                  <button
+                    key={scopeKey}
+                    type="button"
+                    className={`pill ${quizSession.scope === scopeKey ? "active" : ""}`}
+                    onClick={() => startQuizDeck(scopeKey)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <span className="quiz-progress-text">
+                {Math.min(quizSession.index + 1, quizSession.words.length)} / {quizSession.words.length}
+                {" · "}Score {quizSession.correct}/{quizSession.index}
+                {quizSession.streak > 1 ? ` · 🔥${quizSession.streak}` : ""}
+              </span>
+            </div>
+
+            <div className="quiz-progress-track" aria-hidden="true">
+              <div
+                className="quiz-progress-fill"
+                style={{ width: `${(quizSession.index / Math.max(1, quizSession.words.length)) * 100}%` }}
+              />
+            </div>
+
+            {quizSession.index >= quizSession.words.length ? (
+              <div className="quiz-card quiz-summary">
+                <span className="quiz-summary-badge">Session Complete</span>
+                <h2>
+                  {quizSession.correct} / {quizSession.words.length} recalled (
+                  {Math.round((quizSession.correct / Math.max(1, quizSession.words.length)) * 100)}%)
+                </h2>
+                <p>
+                  Best streak: {quizSession.bestStreak}🔥
+                  {quizSession.missed.length === 0
+                    ? " · Clean sweep!"
+                    : ` · ${quizSession.missed.length} to review again`}
+                </p>
+                <div className="quiz-summary-actions">
+                  {quizSession.missed.length > 0 && (
+                    <button type="button" onClick={() => startQuizDeck("missed", quizSession.missed)}>
+                      Review missed ({quizSession.missed.length})
+                    </button>
+                  )}
+                  <button type="button" onClick={() => startQuizDeck(quizSession.scope === "missed" ? "auto" : quizSession.scope)}>
+                    New round
+                  </button>
+                  <button type="button" onClick={() => setQuizSession(null)}>
+                    Back to notebook
+                  </button>
+                </div>
+              </div>
+            ) : (() => {
+              const currentWord = quizSession.words[quizSession.index];
+              const card = entries.find((e) => e.word.toLowerCase() === currentWord.toLowerCase());
+              if (!card) return null;
+              return (
+                <div key={card.word} className="quiz-card">
+                  <div className="quiz-card-front">
+                    <div className="quiz-card-head">
+                      <span className="quiz-pos">{card.part_of_speech}</span>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        onClick={() => pronounceEntry(card)}
+                        title="Pronounce word"
+                        aria-label={`Pronounce ${card.word}`}
+                      >
+                        🔊
+                      </button>
+                    </div>
+                    <h2 className="quiz-card-word">{card.word}</h2>
+                    {card.phonetic && <div className="quiz-card-ipa">{card.phonetic}</div>}
+                    {card.tags?.length > 0 && (
+                      <div className="quiz-card-tags">
+                        {card.tags.map((t) => (
+                          <span key={t} className="tag-chip">#{t}</span>
+                        ))}
                       </div>
                     )}
-                  </td>
-                </tr>
-              );
-            })}
-            {showInput && (
-              <tr>
-                <td>
-                  <input
-                    value={input}
-                    onChange={(e) => setInput(e.target.value)}
-                    onKeyDown={lookUp}
-                    ref={inputRef}
-                    enterKeyHint="search"
-                    readOnly={busy || erasing}
-                    placeholder="Type here…"
-                    title="Type a word, a phrase, or a sentence with **word** highlighted"
-                    aria-label="English word, phrase, or sentence with **word** highlighted, then press Enter"
-                  />
-                </td>
-                <td className="hint">
-                  {busy
-                    ? "Looking up…"
-                    : (() => {
-                        const hits = input.match(/\*\*.+?\*\*/g);
-                        if (!hits) return input && "Press Enter";
-                        return hits.length > 1
-                          ? `Press Enter · explain ${hits.length} highlighted words in sentence`
-                          : "Press Enter · explain highlighted word in sentence";
-                      })()}
-                </td>
-              </tr>
-            )}
-            {Array.from({ length: blanks }, (_, i) => (
-              <tr key={`blank-${i}`}><td>&nbsp;</td><td></td></tr>
-            ))}
-          </tbody>
-        </table>
-        </div>
+                  </div>
 
-        <nav>
+                  {!quizSession.flipped ? (
+                    <button
+                      type="button"
+                      className="quiz-reveal-btn"
+                      onClick={() => setQuizSession((prev) => (prev ? { ...prev, flipped: true } : prev))}
+                      autoFocus
+                    >
+                      Reveal meaning (Space)
+                    </button>
+                  ) : (
+                    <div className="quiz-card-back">
+                      <p className="quiz-card-meaning">{card.meaning}</p>
+                      {card.example && <p className="entry-example">“{card.example}”</p>}
+                      {(card.synonyms?.length > 0 || card.antonyms?.length > 0) && (
+                        <div className="entry-relations">
+                          {card.synonyms?.length > 0 && (
+                            <span><strong>Syn:</strong> {card.synonyms.join(", ")}</span>
+                          )}
+                          {card.antonyms?.length > 0 && (
+                            <span><strong>Ant:</strong> {card.antonyms.join(", ")}</span>
+                          )}
+                        </div>
+                      )}
+                      {card.note && <p className="entry-note">Note: {card.note}</p>}
+                      <div className="quiz-card-actions">
+                        <button
+                          type="button"
+                          className="quiz-miss-btn"
+                          onClick={() => answerQuizCard(card, false)}
+                          disabled={busy}
+                        >
+                          Still learning (1)
+                        </button>
+                        <button
+                          type="button"
+                          className="quiz-hit-btn"
+                          onClick={() => answerQuizCard(card, true)}
+                          disabled={busy}
+                        >
+                          Got it ✓ (2)
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+          </section>
+        )}
+
+        {!quizSession && <nav>
           <button
             type="button"
             className={`nav-btn nav-prev ${chargingNav === "prev" ? "charging" : ""}`}
@@ -1371,7 +1712,7 @@ export default function App() {
               </span>
             )}
           </button>
-        </nav>
+        </nav>}
       </div>
 
     </main>
@@ -1454,23 +1795,7 @@ export default function App() {
         })()}
       </section>
 
-      <div className={`themes ${themeOpen ? "open" : ""}`}>
-        <div className="swatches">
-          {Object.entries(THEMES).map(([name, color]) => (
-            <button
-              key={name}
-              style={{ background: color }}
-              aria-label={`${name} theme`}
-              aria-pressed={theme === name}
-              title={name}
-              onClick={(event) => changeTheme(name, event)}
-            />
-          ))}
-        </div>
-        <button className="theme-tab" onClick={() => setThemeOpen(!themeOpen)} aria-expanded={themeOpen} aria-label="Change theme">
-          <span style={{ background: THEMES[theme] }} />
-        </button>
-      </div>
+      {renderThemeSwitcher("themes-desktop")}
 
       {toast && (
         <aside

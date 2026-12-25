@@ -223,6 +223,51 @@ class WordNotebookApiTests(unittest.TestCase):
             self.assertEqual(data["words"][1]["note"], 'In: "The royal decree inspired awe across the city."')
             mock_post.assert_called_once()
 
+    def test_dictionary_extracts_example_synonyms_antonyms_and_patch_tags_srs(self):
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.json.return_value = [
+            {
+                "word": "vivid",
+                "meanings": [
+                    {
+                        "partOfSpeech": "adjective",
+                        "synonyms": ["bright", "graphic"],
+                        "antonyms": ["dull"],
+                        "definitions": [
+                            {
+                                "definition": "Producing powerful feelings or strong, clear images.",
+                                "example": "He had a vivid memory of the trip.",
+                                "synonyms": ["lively"],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+        with patch("app.requests.get", return_value=mock_response):
+            res = self.client.get("/api/define/vivid")
+            self.assertEqual(res.status_code, 200)
+            entry = res.get_json()["words"][0]
+            self.assertEqual(entry["example"], "He had a vivid memory of the trip.")
+            self.assertEqual(entry["synonyms"], ["lively", "bright", "graphic"])
+            self.assertEqual(entry["antonyms"], ["dull"])
+
+        patch_res = self.client.patch(
+            "/api/words/vivid",
+            json={
+                "tags": "literary, Descriptive, literary",
+                "streak": 2,
+                "next_review": "2026-12-28",
+                "last_reviewed": "2026-12-25",
+            },
+        )
+        self.assertEqual(patch_res.status_code, 200)
+        updated = patch_res.get_json()["entry"]
+        self.assertEqual(updated["tags"], ["literary", "Descriptive"])
+        self.assertEqual(updated["streak"], 2)
+        self.assertEqual(updated["next_review"], "2026-12-28")
+
 
 if __name__ == "__main__":
     unittest.main()

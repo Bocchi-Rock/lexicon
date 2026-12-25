@@ -33,6 +33,25 @@ class LookupProblem(Exception):
         self.status = status
 
 
+def clean_word_list(items, limit=6):
+    """Deduplicate and trim a list of short string items (tags, synonyms, antonyms)."""
+    if not isinstance(items, list):
+        return []
+    out = []
+    seen = set()
+    for raw in items:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        key = text.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(text)
+            if len(out) >= limit:
+                break
+    return out
+
+
 def look_up_word(word):
     """One word: ask the dictionary."""
     response = requests.get(DICTIONARY_URL + quote(word), timeout=10)
@@ -44,10 +63,22 @@ def look_up_word(word):
     definitions = []
     for m in data[0].get("meanings", []):
         pos = m.get("partOfSpeech", "")
+        meaning_syns = m.get("synonyms") or []
+        meaning_ants = m.get("antonyms") or []
         for d in m.get("definitions", []):
             text = d.get("definition")
             if text:
-                definitions.append({"part_of_speech": pos, "meaning": text})
+                item = {"part_of_speech": pos, "meaning": text}
+                example = (d.get("example") or "").strip()
+                if example:
+                    item["example"] = example
+                syns = clean_word_list((d.get("synonyms") or []) + meaning_syns, limit=5)
+                if syns:
+                    item["synonyms"] = syns
+                ants = clean_word_list((d.get("antonyms") or []) + meaning_ants, limit=5)
+                if ants:
+                    item["antonyms"] = ants
+                definitions.append(item)
 
     first = definitions[0]
     entry = {
@@ -55,6 +86,12 @@ def look_up_word(word):
         "part_of_speech": first["part_of_speech"],
         "meaning": first["meaning"],
     }
+    if first.get("example"):
+        entry["example"] = first["example"]
+    if first.get("synonyms"):
+        entry["synonyms"] = first["synonyms"]
+    if first.get("antonyms"):
+        entry["antonyms"] = first["antonyms"]
     if len(definitions) > 1:
         entry["definitions"] = definitions
 
@@ -264,15 +301,45 @@ def sanitize_entry(raw):
             entry["note"] = note
     if raw.get("mastered"):
         entry["mastered"] = True
+    if raw.get("example"):
+        example = str(raw["example"]).strip()
+        if example:
+            entry["example"] = example
+    syns = clean_word_list(raw.get("synonyms"), limit=5)
+    if syns:
+        entry["synonyms"] = syns
+    ants = clean_word_list(raw.get("antonyms"), limit=5)
+    if ants:
+        entry["antonyms"] = ants
+    tags = clean_word_list(raw.get("tags"), limit=8)
+    if tags:
+        entry["tags"] = tags
+    if isinstance(raw.get("streak"), int) and raw["streak"] > 0:
+        entry["streak"] = raw["streak"]
+    if raw.get("next_review"):
+        entry["next_review"] = str(raw["next_review"]).strip()
+    if raw.get("last_reviewed"):
+        entry["last_reviewed"] = str(raw["last_reviewed"]).strip()
     if isinstance(raw.get("definitions"), list):
-        defs = [
-            {
+        defs = []
+        for d in raw["definitions"]:
+            if not isinstance(d, dict) or not str(d.get("meaning", "")).strip():
+                continue
+            item = {
                 "part_of_speech": str(d.get("part_of_speech", "")).strip(),
                 "meaning": str(d.get("meaning", "")).strip(),
             }
-            for d in raw["definitions"]
-            if isinstance(d, dict) and str(d.get("meaning", "")).strip()
-        ]
+            if d.get("example"):
+                ex = str(d["example"]).strip()
+                if ex:
+                    item["example"] = ex
+            d_syns = clean_word_list(d.get("synonyms"), limit=5)
+            if d_syns:
+                item["synonyms"] = d_syns
+            d_ants = clean_word_list(d.get("antonyms"), limit=5)
+            if d_ants:
+                item["antonyms"] = d_ants
+            defs.append(item)
         if len(defs) > 1:
             entry["definitions"] = defs
     return entry
@@ -312,6 +379,49 @@ def update_word(word):
             entry["mastered"] = True
         else:
             entry.pop("mastered", None)
+    if "example" in data:
+        ex = str(data["example"] or "").strip()
+        if ex:
+            entry["example"] = ex
+        else:
+            entry.pop("example", None)
+    if "synonyms" in data:
+        syns = clean_word_list(data["synonyms"], limit=5)
+        if syns:
+            entry["synonyms"] = syns
+        else:
+            entry.pop("synonyms", None)
+    if "antonyms" in data:
+        ants = clean_word_list(data["antonyms"], limit=5)
+        if ants:
+            entry["antonyms"] = ants
+        else:
+            entry.pop("antonyms", None)
+    if "tags" in data:
+        raw_tags = data["tags"].split(",") if isinstance(data["tags"], str) else data["tags"]
+        tags = clean_word_list(raw_tags, limit=8)
+        if tags:
+            entry["tags"] = tags
+        else:
+            entry.pop("tags", None)
+    if "streak" in data:
+        streak = data["streak"]
+        if isinstance(streak, int) and streak > 0:
+            entry["streak"] = streak
+        else:
+            entry.pop("streak", None)
+    if "next_review" in data:
+        nr = str(data["next_review"] or "").strip()
+        if nr:
+            entry["next_review"] = nr
+        else:
+            entry.pop("next_review", None)
+    if "last_reviewed" in data:
+        lr = str(data["last_reviewed"] or "").strip()
+        if lr:
+            entry["last_reviewed"] = lr
+        else:
+            entry.pop("last_reviewed", None)
 
     words[index] = entry
     save_words(words)
